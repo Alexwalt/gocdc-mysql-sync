@@ -201,8 +201,9 @@ case "${1:-all}" in
   down) down ;;
   all)
     build; up; sync
-    read -r f p < "$WORK/pos"
-    wait_catchup "$f" "$p"
+    # 基线：目标库来自全量 dump，此时还没有增量事件，_cdc_progress 尚无记录，
+    # 不能等位点——直接核对行数与校验和。
+    sleep 3
     verify
     scenario
     verify
