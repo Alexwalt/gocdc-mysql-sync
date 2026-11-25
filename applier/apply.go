@@ -40,7 +40,7 @@ func WarnSkippedColumns(db, table string, unknown []string) {
 	}
 	unknownWarnedAt[key] = now
 	unknownWarnMu.Unlock()
-	Log("WARN %s.%s 目标表缺少列 %v，已跳过（CDC_STRICT_COLUMNS=0）", db, table, unknown)
+	LogWarn(" %s.%s 目标表缺少列 %v，已跳过（CDC_STRICT_COLUMNS=0）", db, table, unknown)
 }
 
 // Op 一条变更记录。用 map 而不是结构体：报文字段随版本增减，map 能容忍

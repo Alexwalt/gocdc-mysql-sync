@@ -146,7 +146,7 @@ func (l *Local) waitRetry(err error, file string, pos int64) {
 		l.onRetry(err.Error(), file, pos)
 	}
 	delay := retryDelay(l.attempts)
-	Log("WARN 落库失败，%s 后重试（第 %d 次）：%v", delay, l.attempts, err)
+	LogWarn(" 落库失败，%s 后重试（第 %d 次）：%v", delay, l.attempts, err)
 	select {
 	case <-time.After(delay):
 	case <-l.ctx.Done():

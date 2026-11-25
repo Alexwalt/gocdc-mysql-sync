@@ -46,11 +46,11 @@ func main() {
 
 	if acfg.SkipProgress {
 		// 启动就吼一声：排障时能看到「位点不推进」是自己配的，而不是以为同步断了。
-		source.Log("WARN 位点更新已关闭（CDC_SKIP_PROGRESS=1）。位点不会推进，" +
+		source.LogWarn(" 位点更新已关闭（CDC_SKIP_PROGRESS=1）。位点不会推进，" +
 			"重启会从原地重新读；仅用于压测，正式部署必须关掉")
 	}
 	if acfg.DryRun {
-		source.Log("WARN 演练模式：所有批次只走流程、不落库。" +
+		source.LogWarn(" 演练模式：所有批次只走流程、不落库。" +
 			"确认这是预期行为，正式接数据前必须关掉 CDC_DRY_RUN")
 	}
 
@@ -148,7 +148,7 @@ func main() {
 			"只能重启容器")
 	} else if ok, why := source.CtlTokenRequired(cfg.CtlToken, cfg.CtlAllowNoToken); !ok {
 		source.LogErr("控制接口未启动：%s", why)
-		source.Log("WARN ctl 不可用，同步本身不受影响")
+		source.LogWarn(" ctl 不可用，同步本身不受影响")
 	} else {
 		go func() {
 			statsFn := func() map[string]any {
@@ -209,7 +209,7 @@ func resolveStart(cfg *source.Config, progress *source.Progress) (string, int64,
 		// 位点文件损坏时不直接退出：只要显式给了位点（运维通常可从
 		// _cdc_applied 或备份反推），就用它覆盖损坏的文件，避免被迫手工 rm。
 		if cfg.StartFile != "" {
-			source.Log("WARN %v，改用显式指定位点 %s:%d",
+			source.LogWarn(" %v，改用显式指定位点 %s:%d",
 				err, cfg.StartFile, cfg.StartPos)
 			// 立刻重写一份，避免下次启动又踩同一个损坏文件。
 			if e := progress.Save(cfg.StartFile, cfg.StartPos, "recovered"); e != nil {

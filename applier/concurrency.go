@@ -275,7 +275,7 @@ func (g *OrderGate) EnterDDL(timeout time.Duration) {
 	for g.inflight > 0 {
 		remain := time.Until(deadline)
 		if remain <= 0 {
-			Log("WARN DDL 等待在途数据批次超时（仍有 %d 批未完成），"+
+			LogWarn(" DDL 等待在途数据批次超时（仍有 %d 批未完成），"+
 				"继续执行 DDL；若这些批次涉及同一张表，结构可能不一致", g.inflight)
 			break
 		}

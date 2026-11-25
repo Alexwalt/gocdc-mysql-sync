@@ -208,18 +208,31 @@ func envBool(name string, def bool) bool {
 
 var logMu sync.Mutex
 
-// Log 打一行日志。
+// logLine 统一日志格式：时间 [组件] [级别] 内容。级别固定为 INFO/WARN/ERROR，
+// 便于 grep 与日志采集按级别分流。
+func logLine(level, msg string) string {
+	return fmt.Sprintf("%s [%s] [%s] %s", core.NowStr(), AppName, level, msg)
+}
+
+// Log 打一行 INFO 日志。
 func Log(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()
-	fmt.Fprintf(os.Stdout, "%s [%s] %s\n", core.NowStr(), AppName, fmt.Sprintf(format, args...))
+	fmt.Fprintln(os.Stdout, logLine("INFO", fmt.Sprintf(format, args...)))
 }
 
-// LogErr 打一行错误日志。
+// LogWarn 打一行 WARN 日志。警告走 stdout，与 INFO 同一条流，便于按顺序阅读。
+func LogWarn(format string, args ...any) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	fmt.Fprintln(os.Stdout, logLine("WARN", fmt.Sprintf(format, args...)))
+}
+
+// LogErr 打一行 ERROR 日志到 stderr。
 func LogErr(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()
-	fmt.Fprintf(os.Stderr, "%s [%s][ERROR] %s\n", core.NowStr(), AppName, fmt.Sprintf(format, args...))
+	fmt.Fprintln(os.Stderr, logLine("ERROR", fmt.Sprintf(format, args...)))
 }
 
 // Stats 读取统计。主线程与 linger 线程都会读，必须原子。

@@ -135,18 +135,30 @@ func envBool(name string, def bool) bool {
 
 var logMu sync.Mutex
 
-// Log 打一行带时间戳的日志。
+// logLine 统一日志格式：时间 [组件] [级别] 内容。级别固定为 INFO/WARN/ERROR。
+func logLine(level, msg string) string {
+	return fmt.Sprintf("%s [%s] [%s] %s", core.NowStr(), AppName, level, msg)
+}
+
+// Log 打一行 INFO 日志。
 func Log(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()
-	fmt.Fprintf(os.Stdout, "%s [%s] %s\n", core.NowStr(), AppName, fmt.Sprintf(format, args...))
+	fmt.Fprintln(os.Stdout, logLine("INFO", fmt.Sprintf(format, args...)))
 }
 
-// LogErr 打一行错误日志到 stderr。
+// LogWarn 打一行 WARN 日志。
+func LogWarn(format string, args ...any) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	fmt.Fprintln(os.Stdout, logLine("WARN", fmt.Sprintf(format, args...)))
+}
+
+// LogErr 打一行 ERROR 日志到 stderr。
 func LogErr(format string, args ...any) {
 	logMu.Lock()
 	defer logMu.Unlock()
-	fmt.Fprintf(os.Stderr, "%s [%s][ERROR] %s\n", core.NowStr(), AppName, fmt.Sprintf(format, args...))
+	fmt.Fprintln(os.Stderr, logLine("ERROR", fmt.Sprintf(format, args...)))
 }
 
 // Stats 运行统计。并发落库时多个组线程会同时写，必须原子。

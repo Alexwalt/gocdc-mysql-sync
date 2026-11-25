@@ -172,7 +172,7 @@ func NewSubscriber(cfg *Config, ap BatchApplier, progress *Progress) *Subscriber
 		Log("本地事务缓存已启用：%s（保留 %s，上限 %d MB）",
 			cfg.SpoolDir, cfg.SpoolKeep, cfg.SpoolMaxMB)
 	} else {
-		Log("WARN 本地事务缓存未启用。源库 binlog 轮换快时，网络中断期间" +
+		LogWarn(" 本地事务缓存未启用。源库 binlog 轮换快时，网络中断期间" +
 			"已读出的事务在进程重启后可能无法从源库重读，存在丢数据风险")
 	}
 
@@ -334,7 +334,7 @@ func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) erro
 
 		// 退出前把已攒的事务发完，否则位点没推进，正常退出也会白重放一遍。
 		if err := s.flushPending("退出"); err != nil {
-			Log("WARN 退出前发送待发事务失败：%v（位点未推进，重启后会重放）", err)
+			LogWarn(" 退出前发送待发事务失败：%v（位点未推进，重启后会重放）", err)
 		}
 		if s.syncer != nil {
 			s.syncer.Close()
@@ -565,7 +565,7 @@ func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) erro
 				// 刻意不中断：事务的行事件必须整批处理，中途放弃等于反复
 				// 重读同一个巨型事务永不前进。CDC_MAX_TXN_BYTES 的真实语义
 				// 是内存告警水位，不是事务大小上限。
-				Log("WARN 当前事务已累积 %d 字节，超过内存告警水位 CDC_MAX_TXN_BYTES=%d，"+
+				LogWarn(" 当前事务已累积 %d 字节，超过内存告警水位 CDC_MAX_TXN_BYTES=%d，"+
 					"继续缓冲（中断等于反复重读同一事务），请确认内存余量",
 					curBytes, cfg.MaxTxnBytes)
 			}
@@ -643,7 +643,7 @@ func (s *Subscriber) skipGoneTableEvent(schema, table, file string, pos int64) {
 	if s.goneWarned == nil {
 		// 直接构造的 Subscriber（测试/嵌入式用法）可能没初始化，
 		// 退化为不限流：日志多点，计数与跳过行为不受影响。
-		Log("WARN 跳过已删除表的行事件 %s.%s（读到时源库已 DROP/RENAME 该表，位点 %s:%d）。"+
+		LogWarn(" 跳过已删除表的行事件 %s.%s（读到时源库已 DROP/RENAME 该表，位点 %s:%d）。"+
 			"其后的 DROP/RENAME DDL 会照常传播，两端最终一致", schema, table, file, pos)
 		return
 	}
@@ -657,7 +657,7 @@ func (s *Subscriber) skipGoneTableEvent(schema, table, file string, pos int64) {
 	s.goneWarned[key] = time.Now()
 	s.goneMu.Unlock()
 
-	Log("WARN 跳过已删除表的行事件 %s（读到时源库已 DROP/RENAME 该表，位点 %s:%d）。"+
+	LogWarn(" 跳过已删除表的行事件 %s（读到时源库已 DROP/RENAME 该表，位点 %s:%d）。"+
 		"其后的 DROP/RENAME DDL 会照常传播，两端最终一致", key, file, pos)
 }
 
