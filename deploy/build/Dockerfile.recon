@@ -1,0 +1,37 @@
+# 对账工具镜像：cdc-recon。
+#
+# 构建（仓库根目录）：
+#   docker build -f deploy/build/Dockerfile.recon --build-arg VERSION=1.0.0 -t gocdc-mysql-sync-recon:1.0.0 .
+
+FROM golang:1.25-alpine AS build
+
+# 依赖代理。默认走官方代理；国内构建可传 --build-arg GOPROXY=https://goproxy.cn,direct。
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
+
+ARG VERSION=1.0.0
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X 'main.appVersion=${VERSION}'" \
+      -o /out/cdc-recon ./cmd/cdcrecon
+
+RUN test -x /out/cdc-recon
+
+FROM alpine:3.20
+
+# ca-certificates：钉钉 webhook 是 https；tzdata：定时任务按本地时区触发。
+RUN apk add --no-cache ca-certificates tzdata \
+ && adduser -D -u 10001 cdc \
+ && mkdir -p /var/log/cdc/recon \
+ && chown -R 10001:10001 /var/log/cdc
+
+WORKDIR /app
+COPY --from=build /out/cdc-recon /app/cdc-recon
+
+USER 10001
+
+ENTRYPOINT ["/app/cdc-recon"]

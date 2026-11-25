@@ -1,0 +1,9 @@
+# 统一用 LF。项目会在 Linux 容器里编译，Windows 上的 CRLF 会让
+# gofmt 与 shell 脚本出现「全文件都改过」的假 diff，也容易让 Makefile
+# 的续行符失效（\r 会被当成内容）。
+* text=auto eol=lf
+
+# 二进制不进文本转换
+*.png binary
+*.jpg binary
+*.gz  binary

@@ -1,0 +1,72 @@
+# 单机/双机部署：同步进程直连源库与目标库；对账进程两端直连。
+#
+# 用法：
+#   cp .env.example .env && $EDITOR .env
+#   docker compose up -d --build              # 只起同步
+#   docker compose --profile recon up -d      # 同步 + 定时对账
+#
+# 说明：
+#   - 两个服务都从仓库根目录构建（context: ..），不需要任何私有镜像仓库；
+#   - 数据卷放在 ./data 下，容器重建不丢位点与缓存；
+#   - 指标只绑 127.0.0.1，不对外暴露。
+
+name: gocdc-mysql-sync
+
+services:
+  sync:
+    build:
+      context: ..
+      dockerfile: deploy/build/Dockerfile.sync
+      args:
+        VERSION: "${CDC_VERSION:-1.0.0}"
+    image: gocdc-mysql-sync:${CDC_VERSION:-1.0.0}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      CDC_OUT_DIR: /var/lib/cdc/out
+      CDC_SPOOL_DIR: /var/lib/cdc/spool
+    volumes:
+      - ./data/out:/var/lib/cdc/out
+      - ./data/spool:/var/lib/cdc/spool
+    ports:
+      # 指标与健康检查只给本机；控制接口 9102 只在容器内回环，不需要发布。
+      - "127.0.0.1:${CDC_METRICS_PORT:-9101}:${CDC_METRICS_PORT:-9101}"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:${CDC_METRICS_PORT:-9101}/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  recon:
+    profiles: ["recon"]
+    build:
+      context: ..
+      dockerfile: deploy/build/Dockerfile.recon
+      args:
+        VERSION: "${CDC_VERSION:-1.0.0}"
+    image: gocdc-mysql-sync-recon:${CDC_VERSION:-1.0.0}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - ./data/recon:/var/log/cdc/recon
+    command:
+      - --src-host=${SRC_HOST}
+      - --src-port=${SRC_PORT:-3306}
+      - --src-user=${SRC_USER}
+      - --src-password=${SRC_PASSWORD}
+      - --dst-host=${DST_HOST}
+      - --dst-port=${DST_PORT:-3306}
+      - --dst-user=${DST_USER}
+      - --dst-password=${DST_PASSWORD}
+      - --tables=${RECON_TABLES:-app_db.*}
+      - --chunk=${RECON_CHUNK:-5000}
+      - --daily-at=${RECON_DAILY_AT:-09:00}
+      - --report-dir=/var/log/cdc/recon
+      - --report-keep=${RECON_KEEP:-90}
+      - --dingtalk-webhook=${CDC_ALERT_DINGTALK:-}
+      - --dingtalk-secret=${CDC_ALERT_DINGTALK_SECRET:-}
+      - --dingtalk-when=${RECON_DINGTALK_WHEN:-always}

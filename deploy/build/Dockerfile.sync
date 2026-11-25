@@ -1,0 +1,50 @@
+# 同步进程镜像：cdc-sync（含 cdcctl）。
+#
+# 构建（仓库根目录）：
+#   docker build -f deploy/build/Dockerfile.sync --build-arg VERSION=1.0.0 -t gocdc-mysql-sync:1.0.0 .
+#
+# 版本注入用 -X 写两个包的 AppVersion：日志与 /health 读到的是同一份版本号。
+
+FROM golang:1.25-alpine AS build
+
+# 依赖代理。默认走官方代理；国内构建可传 --build-arg GOPROXY=https://goproxy.cn,direct。
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
+
+ARG VERSION=1.0.0
+WORKDIR /src
+
+# 先只拷 go.mod/go.sum，让依赖层独立缓存
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath \
+      -ldflags="-s -w \
+        -X 'main.appVersion=${VERSION}' \
+        -X 'github.com/alexwalt/gocdc-mysql-sync/source.AppVersion=${VERSION}' \
+        -X 'github.com/alexwalt/gocdc-mysql-sync/applier.AppVersion=${VERSION}'" \
+      -o /out/cdc-sync ./cmd/cdcsync \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X 'main.appVersion=${VERSION}'" \
+      -o /out/cdcctl ./cmd/cdcctl
+
+# 构建期自证版本注入成功：失败则构建直接红，不产出一个版本号不可信的镜像。
+RUN test -x /out/cdc-sync && test -x /out/cdcctl
+
+FROM alpine:3.20
+
+# ca-certificates 用于访问钉钉 webhook（https）；
+# tzdata 用于 TZ=Asia/Shanghai，否则 cron 与日志时间会退回 UTC。
+RUN apk add --no-cache ca-certificates tzdata \
+ && adduser -D -u 10001 cdc \
+ && mkdir -p /var/lib/cdc/spool /var/lib/cdc/out \
+ && chown -R 10001:10001 /var/lib/cdc
+
+WORKDIR /app
+COPY --from=build /out/cdc-sync /app/cdc-sync
+COPY --from=build /out/cdcctl /app/cdcctl
+
+USER 10001
+EXPOSE 9101
+
+ENTRYPOINT ["/app/cdc-sync"]

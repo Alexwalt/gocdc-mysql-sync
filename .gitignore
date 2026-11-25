@@ -1,0 +1,37 @@
+# 编译产物。用 make build 生成，不进版本库——二进制与源码不同步会让人
+# 误以为「改了代码没生效」，而实际是跑了旧二进制。
+bin/
+
+# 本地环境配置。含密码与密钥，绝不入库。
+.env
+*.env
+!*.env.example
+
+# 部署数据卷：位点、本地缓存、对账报告
+deploy/data/
+data/
+
+# 证书与私钥
+certs/
+*.crt
+*.key
+*.pem
+
+# 运行时数据
+spool/
+progress.json
+*.jsonl
+
+# 编辑器与系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 测试与排障临时文件
+*.out
+*.test
+coverage.*
+# Windows 本地构建产物
+*.exe
