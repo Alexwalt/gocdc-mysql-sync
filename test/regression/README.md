@@ -68,9 +68,9 @@ UPDATE 都会让同步以 409 停下。`t_user_favorite` 是复合主键，可�
 | `t_user_favorite` | 复合主键可以同步，但 `cdc-recon` 不支持，跳过 |
 | `cdc-recon` | `t_goods`/`t_order`/`t_appraisal` 退出码 0；`t_user` 退出码 1（差 1 行） |
 
-首轮 2M 实测发现 `t_type_coverage` 与 `t_user_favorite` 行数一致但校验和不同。
-前者已由目标会话时区修复（+08），复验一致；后者是复合主键合并缺陷，尚未修复，
-详见 [FINDINGS.md](FINDINGS.md)。修复前不要把 `t_user_favorite` 的校验和当验收条件。
+首轮 2M 实测发现的两处校验和不一致均已修复并在同一套数据上复验：
+`t_type_coverage`（目标会话时区）与 `t_user_favorite`（复合主键合并）。
+详见 [FINDINGS.md](FINDINGS.md)。
 
 这些差异是设计取舍，不是缺陷：无主键表无法幂等定位，目标库手动删除的行不会被
 UPDATE「复活」，整行镜像必然覆盖未变更列。要列级合并与「补回删除行」，需要行级

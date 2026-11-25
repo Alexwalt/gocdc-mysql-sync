@@ -57,11 +57,22 @@ func (s *Applier) execPending(ctx context.Context, tx *sql.Tx,
 			continue
 		}
 
-		// 往后再看，收集同表、同 action、同列序的连续语句
+		// 往后再看，收集同表、同 action、同列序的连续语句。
+		// 只有单列主键才允许合并：CASE WHEN 只能按一个主键列匹配，复合主键
+		// 会把同一第一个主键列的多行当成同一行，后一行的值覆盖前面的，且不报错。
+		if len(p.pk) != 1 {
+			j := i + 1
+			seg := dedupLastWins(pend[i:j], p.pk)
+			if err := s.execSegment(ctx, tx, seg, p.action, counts); err != nil {
+				return nil, err
+			}
+			i = j
+			continue
+		}
 		j := i + 1
 		for j < len(pend) {
 			q := pend[j]
-			if q.action != p.action || q.db != p.db || q.table != p.table {
+			if len(q.pk) != 1 || q.action != p.action || q.db != p.db || q.table != p.table {
 				break
 			}
 			if !sameStrings(q.cols, p.cols) {
@@ -87,7 +98,7 @@ func (s *Applier) execPending(ctx context.Context, tx *sql.Tx,
 //
 // 参数布局由 SQLUpdate 决定：SET 的列在前、主键值在 args[len(cols)]。参数个数
 // 不足以取出主键时原样保留交给下游报错——静默丢语句比数据库报错更危险。
-// 只折叠单列主键：复合主键的合并被 canBatchUpdate 挡住走不到这里，万一走到保守不去重。
+// 只折叠单列主键：复合主键不进入合并段（见 execPending 的单列主键判断）。
 func dedupLastWins(seg []pendingStmt, pk []string) []pendingStmt {
 	if len(seg) == 0 || len(pk) != 1 {
 		return seg
