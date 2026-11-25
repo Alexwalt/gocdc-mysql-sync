@@ -29,8 +29,11 @@ mkdir -p "$WORK"
 log() { printf '\n== %s ==\n' "$*"; }
 die() { printf '✗ %s\n' "$*" >&2; [ "$KEEP" = "1" ] || cleanup_quiet; exit 1; }
 
-src() { docker exec -i "$SRC" mysql -uroot -p"$PW" --default-character-set=utf8mb4 "$@"; }
-dst() { docker exec -i "$DST" mysql -uroot -p"$PW" --default-character-set=utf8mb4 "$@"; }
+# 查询类调用显式关掉 stdin：docker exec -i 在未重定向时会吞掉调用方的脚本输入。
+src() { docker exec "$SRC" mysql -uroot -p"$PW" --default-character-set=utf8mb4 "$@" </dev/null; }
+dst() { docker exec "$DST" mysql -uroot -p"$PW" --default-character-set=utf8mb4 "$@" </dev/null; }
+srcin() { docker exec -i "$SRC" mysql -uroot -p"$PW" --default-character-set=utf8mb4 "$@"; }
+dstin() { docker exec -i "$DST" mysql -uroot -p"$PW" --default-character-set=utf8mb4 "$@"; }
 
 wait_ready() {
   local i=0
@@ -65,12 +68,12 @@ up() {
   wait_ready "$DST" || die "目标库未就绪"
 
   log "建账号"
-  src <<'SQL' || die "源库建账号失败"
+  srcin <<'SQL' || die "源库建账号失败"
 CREATE USER IF NOT EXISTS 'cdc_reader'@'%' IDENTIFIED BY 'Reader@2026';
 GRANT SELECT, SHOW VIEW ON *.* TO 'cdc_reader'@'%';
 GRANT REPLICATION CLIENT, REPLICATION SLAVE ON *.* TO 'cdc_reader'@'%';
 SQL
-  dst <<'SQL' || die "目标库建账号失败"
+  dstin <<'SQL' || die "目标库建账号失败"
 CREATE USER IF NOT EXISTS 'cdc_writer'@'%' IDENTIFIED BY 'Writer@2026';
 CREATE DATABASE IF NOT EXISTS cdc_meta;
 GRANT CREATE ON *.* TO 'cdc_writer'@'%';
@@ -79,7 +82,7 @@ GRANT ALL ON cdc_meta.* TO 'cdc_writer'@'%';
 SQL
 
   log "源库造数：200 万行（约 1~2 分钟）"
-  src < "$HERE/sql/01-schema-and-mock-data.sql" > "$WORK/01.log" 2>&1 \
+  srcin < "$HERE/sql/01-schema-and-mock-data.sql" > "$WORK/01.log" 2>&1 \
     || { tail -20 "$WORK/01.log"; die "造数失败"; }
   tail -12 "$WORK/01.log"
 
@@ -89,7 +92,7 @@ SQL
   docker exec "$SRC" mysqldump -uroot -p"$PW" --single-transaction \
     --source-data=2 --set-gtid-purged=OFF --databases cdc_regression \
     > "$WORK/dump.sql" || die "dump 失败"
-  dst < "$WORK/dump.sql" || die "导入目标库失败"
+  dstin < "$WORK/dump.sql" || die "导入目标库失败"
   dst -e "SELECT COUNT(*) AS t_user_rows FROM cdc_regression.t_user" || die "目标库校验失败"
 }
 
@@ -131,8 +134,8 @@ wait_catchup() {
 
 verify() {
   log "两边跑 03-verify.sql"
-  src < "$HERE/sql/03-verify.sql" > "$WORK/verify-src.txt" 2>&1 || die "源库核对失败"
-  dst < "$HERE/sql/03-verify.sql" > "$WORK/verify-dst.txt" 2>&1 || die "目标库核对失败"
+  srcin < "$HERE/sql/03-verify.sql" > "$WORK/verify-src.txt" 2>&1 || die "源库核对失败"
+  dstin < "$HERE/sql/03-verify.sql" > "$WORK/verify-dst.txt" 2>&1 || die "目标库核对失败"
   if diff -u "$WORK/verify-src.txt" "$WORK/verify-dst.txt" > "$WORK/verify.diff"; then
     printf '✓ 行数与校验和完全一致\n'
   else
@@ -144,15 +147,15 @@ verify() {
 scenario() {
   log "场景 1：暂停同步，在目标库埋入增/改/删"
   "$CTL_BIN" -addr "$CTL_ADDR" -token regctl pause "回归：目标库埋点" || die "pause 失败"
-  dst < "$HERE/sql/04-target-insert-conflict.sql" > "$WORK/04.log" 2>&1 || die "04 执行失败"
+  dstin < "$HERE/sql/04-target-insert-conflict.sql" > "$WORK/04.log" 2>&1 || die "04 执行失败"
   "$CTL_BIN" -addr "$CTL_ADDR" -token regctl resume || die "resume 失败"
 
   log "场景 2：源库增量写入（20 万用户 + 20 万商品 + 2 万更新）"
-  src < "$HERE/sql/05-source-incremental-load.sql" > "$WORK/05.log" 2>&1 || { tail -20 "$WORK/05.log"; die "05 执行失败"; }
+  srcin < "$HERE/sql/05-source-incremental-load.sql" > "$WORK/05.log" 2>&1 || { tail -20 "$WORK/05.log"; die "05 执行失败"; }
 
   log "源库动被目标库改过/删过的两行，再跑各类增量 DML"
-  src < "$HERE/sql/04b-source-touch.sql" > "$WORK/04b.log" 2>&1 || die "04b 执行失败"
-  src < "$HERE/sql/02-incremental-dml.sql" > "$WORK/02.log" 2>&1 || die "02 执行失败"
+  srcin < "$HERE/sql/04b-source-touch.sql" > "$WORK/04b.log" 2>&1 || die "04b 执行失败"
+  srcin < "$HERE/sql/02-incremental-dml.sql" > "$WORK/02.log" 2>&1 || die "02 执行失败"
 
   src -N -e "SHOW MASTER STATUS" | awk '{print $1, $2}' > "$WORK/pos2"
   read -r f p < "$WORK/pos2"

@@ -71,9 +71,15 @@ func New(cfg *Config) (*Applier, error) {
 
 	// DSN 上带 transaction_isolation 保证池里每条新连接都是这个级别：SET SESSION
 	// 只影响当前连接，TxOptions 管不到没显式开事务的查询（元数据表读取）。
+	//
+	// time_zone 必须与 binlog 里 TIMESTAMP 的渲染时区一致：go-mysql 给出的
+	// TIMESTAMP 是墙钟字符串（业务会话 +08:00），目标会话若是 UTC，写进去整体
+	// 偏移 8 小时——行数对得上，只有逐列校验和能发现。用 CDC_TZ_OFFSET 统一
+	// 两端；recon 的直连 DSN 用的是同一套。
 	mc.Params = map[string]string{
 		"charset":               cfg.DSTCharset,
 		"transaction_isolation": "'" + dsnIsolationName(iso) + "'",
+		"time_zone":             "'" + core.TzSuffix() + "'",
 	}
 	dsn := mc.FormatDSN()
 
