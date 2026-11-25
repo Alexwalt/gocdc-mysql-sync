@@ -31,5 +31,15 @@
 （`KEEP=1 ./run.sh`）后按 `id` 逐行 diff 这两张表，定位到具体列；若是 TIMESTAMP
 时区问题，需要把 binlog 时间按 `CDC_TZ_OFFSET` 归一化，并补一条端到端测试。
 
-在此之前，请勿把 `t_type_coverage` 与 `t_user_favorite` 的校验和一致当作验收条件。
-`t_app_feedback` 无主键，不在同步范围（脚本用 `CDC_TABLES` 排除），它的差异是预期内。
+## 结论（2026-11-25）
+
+- **`t_type_coverage`：已修复。** 根因是 applier 的 DSN 没设 `time_zone`：binlog 里的
+  TIMESTAMP 是 +08 墙钟字符串，目标会话默认 UTC，写入后整体偏移 8 小时。修复为目标
+  连接带 `time_zone='<CDC_TZ_OFFSET>'`（与 `cdc-recon` 直连 DSN 一致），复验校验和一致。
+- **`t_user_favorite`：根因已定位，尚未修复。** 复合主键 `(user_id, goods_id)` 走了
+  合并 UPDATE，只按第一个主键列 `user_id` 做 `CASE WHEN`，同一用户的多行被合并，
+  `created_at` 被最后一行的值覆盖——表现为「每个用户只有一行正确」。修复方向：合并路径
+  必须要求单列主键，复合主键退回逐行 UPDATE，并补一条复合主键合并的回归测试。
+
+在第二项修复前，`t_user_favorite` 的校验和不能作为一致性验收条件。
+`t_app_feedback` 无主键、不在同步范围（脚本用 `CDC_TABLES` 排除），差异是预期内。
