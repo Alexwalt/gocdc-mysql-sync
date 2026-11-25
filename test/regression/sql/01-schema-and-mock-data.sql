@@ -23,10 +23,10 @@
 --       在同一个会话里，从失败那一段的 SET @k 行开始接着跑即可
 --    4. 数据由行号做整数哈希生成：可复现（重跑结果一致），不用 RAND()，
 --       binlog_format 是 STATEMENT 也不会主备不一致；所有时间都不晚于脚本开始执行的那一刻
---    5. 完整流程见 README-测试指南.md。最短路径：跑完本脚本 → 建 cdc-sync 任务（全量 + 增量）
---       → 两边各跑 03-verify.sql 核对全量
---       → 暂停任务、目标库跑 04-target-insert-conflict.sql、恢复任务（在目标库埋下增 / 改 / 删三类数据）
---       → 源库跑 05-source-incremental-load.sql（增量压力）→ 源库跑 04b-source-touch.sql
+--    5. 完整流程见 ../README.md。最短路径：跑完本脚本 → 全量 dump 到目标库
+--       → 从 dump 位点启动 cdc-sync → 两边各跑 03-verify.sql 核对基线
+--       → cdcctl pause、目标库跑 04-target-insert-conflict.sql、cdcctl resume
+--       → 源库跑 05-source-incremental-load.sql → 04b-source-touch.sql → 02-incremental-dml.sql
 --       → 目标库跑 07-see-target.sql，看埋下的数据有没有被覆盖
 -- =============================================================================
 

@@ -57,7 +57,7 @@ FROM information_schema.INNODB_BUFFER_POOL_STATS ORDER BY POOL_ID;
 SELECT ID, USER, LEFT(HOST, 22) AS `来源`, COMMAND, TIME, STATE FROM information_schema.PROCESSLIST
 WHERE COMMAND LIKE 'Binlog%' ORDER BY ID;
 
--- 7. binlog 当前位点：和 cdc-sync 任务页上显示的位点对比，相同或非常接近 = 已经追平
+-- 7. binlog 当前位点：和 cdc_meta._cdc_progress 里记录的位点对比，相同或非常接近 = 已经追平
 SHOW MASTER STATUS;
 
 -- 8. 两边行数是否追平（这一条要两边各跑一次再对比）

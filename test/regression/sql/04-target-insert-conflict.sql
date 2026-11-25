@@ -57,4 +57,4 @@ SELECT 'C. 目标库删除 id=200' AS `步骤`, ROW_COUNT() AS `影响行数（�
 SELECT (SELECT COUNT(*) FROM t_user WHERE id IN (1200001, 1200002))                    AS `A_独有行`,
        (SELECT COUNT(*) FROM t_user WHERE id = 100 AND nickname = '【目标库改过】')     AS `B_修改过的行`,
        (SELECT COUNT(*) FROM t_user WHERE id = 200)                                    AS `C_被删的行`;
-SELECT CONCAT('写完了。现在去 cdc-sync 恢复任务，过几分钟在【目标库】跑 07-see-target.sql') AS `下一步`;
+SELECT CONCAT('写完了。现在恢复同步（cdcctl resume），过几分钟在【目标库】跑 07-see-target.sql') AS `下一步`;

@@ -142,8 +142,8 @@ FROM t_order WHERE buyer_remark = '这行被回滚了，不应该出现在目标
 
 -- ---------------------------------------------------------------------------
 -- 5.（可选）DDL：加列 / 扩长 / 加索引
---    必须放在最后执行：任务若没开 DDL 同步，目标表会缺列，之后这张表的增量同步会报错
---    cdc-sync 任务里对应的开关是"DDL 同步"策略（同步 / 不同步 / 转换），确认开着再去掉注释
+--    必须放在最后执行：目标表缺列会让之后的增量同步以 409 停机
+--    本工具自动传播订阅范围内的 DDL；确认这些表在 CDC_SCHEMAS / CDC_TABLES 内再去掉注释
 -- ---------------------------------------------------------------------------
 -- ALTER TABLE t_order ADD COLUMN channel TINYINT NOT NULL DEFAULT 1 COMMENT '下单渠道 1App 2小程序 3PC' AFTER buyer_remark;
 -- ALTER TABLE t_user MODIFY COLUMN remark VARCHAR(500) DEFAULT NULL COMMENT '备注（扩长）';
