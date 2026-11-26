@@ -8,6 +8,7 @@ package source
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -66,13 +67,14 @@ func TestConfigSpoolDefaults(t *testing.T) {
 	}
 }
 
-// TestConfigSpoolDisabledByOff 显式写 off 能关掉缓存。
-func TestConfigSpoolDisabledByOff(t *testing.T) {
+// TestConfigSpoolDisabledRejected 显式写 off 时拒绝启动：读/落解耦依赖缓存。
+func TestConfigSpoolDisabledRejected(t *testing.T) {
 	for _, v := range []string{"off", "OFF", "none", "NONE"} {
 		clearEnv(t)
 		t.Setenv("CDC_SPOOL_DIR", v)
-		if c := loadCfg(t); c.SpoolDir != "" {
-			t.Errorf("CDC_SPOOL_DIR=%q 应关闭缓存，实际 %q", v, c.SpoolDir)
+		t.Setenv("SRC_PASSWORD", "x")
+		if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "不能关闭") {
+			t.Errorf("CDC_SPOOL_DIR=%q 应被拒绝，实际 err=%v", v, err)
 		}
 	}
 }

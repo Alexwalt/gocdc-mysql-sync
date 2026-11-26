@@ -102,11 +102,24 @@ type Subscriber struct {
 	syncer *replication.BinlogSyncer
 	stream *replication.BinlogStreamer
 
-	// 攒批队列
+	// 攒批队列（兼容保留字段，读取侧已改为直接落盘）
 	pending      []*TxnItem
 	pendingBytes int
 	pendingSince time.Time
 	pendMu       sync.Mutex
+
+	// 读取协程上下文：spool 满时等待落库追平用。
+	ctx            context.Context
+	lastSpoolCheck time.Time
+
+	// 读取位点（read.json）与落库位点（progress.json）分开。
+	readProgress *Progress
+	lastReadSave time.Time
+	readSince    int
+
+	// 消费者通知与完成信号。
+	applyNotify  chan struct{}
+	consumerDone chan struct{}
 
 	// 退出信号
 	stop     chan struct{}
@@ -139,6 +152,10 @@ type Subscriber struct {
 	resumeMu   sync.Mutex
 	resumeFile string
 	resumePos  int64
+
+	// 消费者与 setpos 共用：setpos 要确认缓存为空并原子地改两个位点，
+	// 消费者在「删文件 + 写 progress.json」期间持锁，避免旧位点覆盖新位点。
+	applyMu sync.Mutex
 
 	// 已删除表的跳过日志限流。见 rowsTableGone / skipGoneTableEvent。
 	goneMu     sync.Mutex
@@ -184,21 +201,25 @@ func NewSubscriber(cfg *Config, ap BatchApplier, progress *Progress) *Subscriber
 	}
 
 	// 把告警接到落地实现上：连接中断或落库持续失败时，重试发生在实现方内部，
-	// 只能在重试点通知。位点传空串占位，确定性失败时由调用方补上。
+	// 只能在重试点通知。待落库事务数取 spool 文件数。
 	if al.enabled() && ap != nil {
 		ap.SetRetryHook(func(reason, file string, pos int64) {
-			al.onFailure(reason, file, pos, 0)
+			n, _ := sp.Stats()
+			al.onFailure(reason, file, pos, n)
 		})
 	}
 
 	return &Subscriber{
-		cfg:        cfg,
-		applier:    ap,
-		progress:   progress,
-		spool:      sp,
-		alert:      al,
-		stop:       make(chan struct{}),
-		goneWarned: map[string]time.Time{},
+		cfg:          cfg,
+		applier:      ap,
+		progress:     progress,
+		readProgress: NewReadProgress(cfg.OutDir),
+		spool:        sp,
+		alert:        al,
+		stop:         make(chan struct{}),
+		applyNotify:  make(chan struct{}, 1),
+		consumerDone: make(chan struct{}),
+		goneWarned:   map[string]time.Time{},
 	}
 }
 
@@ -232,6 +253,10 @@ func (s *Subscriber) binlogSyncerConfig() replication.BinlogSyncerConfig {
 }
 
 func (s *Subscriber) Start(ctx context.Context, file string, pos int64) error {
+	// 落库消费者独立于读取协程：目标库失联时它停在队头重试，读取继续落盘。
+	s.ctx = ctx
+	go s.applyLoop(ctx)
+
 	// 外层重试：表结构暂时拿不到（权限/超时/DDL 刚建表）时不退出进程，
 	// 断开重连后从「已确认提交的位点」续读。不在行事件处原地 sleep 重试：
 	// 出错时事务只读到一半，就地重试会让事务状态错乱（前半截已进 curOps），
@@ -239,6 +264,13 @@ func (s *Subscriber) Start(ctx context.Context, file string, pos int64) error {
 	attempt := 0
 	for {
 		err := s.startOnce(ctx, file, pos)
+		if err == errStopped {
+			if fatal := s.takeFatal(); fatal != nil {
+				return fatal
+			}
+			CurrentStats.Set("exit_reason", "收到信号")
+			return nil
+		}
 		if err == nil || !isRetryableSchemaErr(err) {
 			return err
 		}
@@ -281,13 +313,6 @@ func minInt(a, b int) int {
 func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) error {
 	cfg := s.cfg
 
-	// 先补发 spool 缓存再读 binlog：缓存里事务的位点都更小（位点只在推送
-	// 成功后推进），先补发保证接收端看到的顺序连续。源库 binlog 只留 4 份，
-	// 这些事务可能已归档读不到，缓存是唯一副本。
-	if err := s.replaySpool(ctx); err != nil {
-		return err
-	}
-
 	// 每次（重）连前清空表结构缓存：上次失败很可能就是因为缓存里存了空结果。
 	InvalidateTableCache()
 
@@ -304,25 +329,6 @@ func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) erro
 	Metrics.Set("cdc_source_up", nil, 1)
 	UpdatePosMetrics(file, pos)
 
-	// 攒批定时器
-	lingerStop := make(chan struct{})
-	var lingerWg sync.WaitGroup
-	if cfg.BatchMerge && cfg.BatchLingerMS > 0 {
-		lingerWg.Add(1)
-		go func() {
-			defer lingerWg.Done()
-			s.lingerLoop(lingerStop)
-		}()
-		// 检查间隔是阈值的 1/5（下限 5ms），见 lingerLoop 的说明。
-		// 日志里把两个数分开写，避免让人以为「间隔 == 阈值」。
-		check := cfg.BatchLingerMS / 5
-		if check < 5 {
-			check = 5
-		}
-		Log("linger 定时线程已启动（检查间隔 %d ms，发送阈值 %d ms，最坏延迟约 %d ms）",
-			check, cfg.BatchLingerMS, cfg.BatchLingerMS+check)
-	}
-
 	curFile := file
 	curOps := []Rec{}
 	curBytes := 0
@@ -331,18 +337,17 @@ func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) erro
 	warnTxnSize := false
 
 	defer func() {
-		// 停定时线程再 flush：否则两边同时看到队列非空，同一批数据发两次。
-		close(lingerStop)
-		lingerWg.Wait()
-
-		// 退出前把已攒的事务发完，否则位点没推进，正常退出也会白重放一遍。
-		if err := s.flushPending("退出"); err != nil {
-			LogWarn(" 退出前发送待发事务失败：%v（位点未推进，重启后会重放）", err)
+		// 退出时把读取位点落盘（正常停机补一次精确值；崩溃最多重读少量事务，
+		// 幂等落库会接住）。已读出的事务都已在 spool 里，不在这里 flush。
+		if f, p := s.resumePoint(); f != "" {
+			if err := s.readProgress.Save(f, p, "exit"); err != nil {
+				LogErr("保存读取位点失败：%v", err)
+			}
 		}
 		if s.syncer != nil {
 			s.syncer.Close()
 		}
-		// 未提交的事务不推送、不推进位点：binlog 里没有它的 COMMIT，
+		// 未提交的事务不落盘、不推进位点：binlog 里没有它的 COMMIT，
 		// 重启后从原位置重新读到，语义正确。
 		if len(curOps) > 0 {
 			Log("退出时存在未提交事务 %d 行，丢弃并保留位点 %s:%d",
@@ -381,35 +386,9 @@ func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) erro
 				return nil
 			}
 			if req := s.ctl.TakeSetPos(); req != nil {
-				Log("应用改位点请求：%s:%d → %s:%d", curFile, lastPos, req.File, req.Pos)
-				// 先把攒批里的事务发完，否则它们带着旧位点推出去后
-				// 又被新位点覆盖，对账看到次序错乱的记录。
-				if err := s.flushPending("改位点前"); err != nil {
-					return fmt.Errorf("改位点前发送待发事务失败：%w", err)
+				if err := s.applySetPos(req, &curFile, &lastPos, &curOps, &curBytes, txn); err != nil {
+					return err
 				}
-				// 必须新建 syncer：Close 会 cancel 自己的 context，旧
-				// syncer 上任何 StartSync 都立即报 "Sync was closed"，
-				// 关掉的永久不可用。
-				if s.syncer != nil {
-					s.syncer.Close()
-				}
-				s.syncer = replication.NewBinlogSyncer(s.binlogSyncerConfig())
-				posObj2 := mysql.Position{Name: req.File, Pos: uint32(req.Pos)}
-				stream2, err2 := s.syncer.StartSync(posObj2)
-				if err2 != nil {
-					return fmt.Errorf("按新位点重建读取流失败：%w", err2)
-				}
-				s.stream = stream2
-				curFile, lastPos = req.File, req.Pos
-				curOps, curBytes = []Rec{}, 0
-				txn.OnCommit(curFile, lastPos)
-				s.setResumePoint(txn.fileName, txn.pos)
-				// 位点立刻落盘：否则进程被 kill 后重启还是会从旧位点读
-				if err := s.progress.Save(curFile, lastPos, "setpos"); err != nil {
-					LogErr("改位点后保存失败：%v", err)
-				}
-				UpdatePosMetrics(curFile, lastPos)
-				Log("位点已切换到 %s:%d", curFile, lastPos)
 			}
 		}
 
@@ -691,6 +670,45 @@ func rowsEventKind(ev *replication.BinlogEvent) string {
 	return ""
 }
 
+// applySetPos 应用改位点请求。与消费者互斥：缓存非空时拒绝，否则原子地
+// 重建读取流并同时更新 read.json 与 progress.json。
+func (s *Subscriber) applySetPos(req *SetPosReq, curFile *string, lastPos *int64,
+	curOps *[]Rec, curBytes *int, txn *TxnTracker) error {
+
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+
+	Log("应用改位点请求：%s:%d → %s:%d", *curFile, *lastPos, req.File, req.Pos)
+	if n, _ := s.spool.Stats(); n > 0 {
+		return fmt.Errorf("本地缓存还有 %d 个未落库事务，拒绝改位点；等落库追平后再试", n)
+	}
+	// 必须新建 syncer：Close 会 cancel 自己的 context，旧 syncer 上任何
+	// StartSync 都立即报 "Sync was closed"，关掉的永久不可用。
+	if s.syncer != nil {
+		s.syncer.Close()
+	}
+	s.syncer = replication.NewBinlogSyncer(s.binlogSyncerConfig())
+	posObj := mysql.Position{Name: req.File, Pos: uint32(req.Pos)}
+	stream, err := s.syncer.StartSync(posObj)
+	if err != nil {
+		return fmt.Errorf("按新位点重建读取流失败：%w", err)
+	}
+	s.stream = stream
+	*curFile, *lastPos = req.File, req.Pos
+	*curOps, *curBytes = []Rec{}, 0
+	txn.OnCommit(*curFile, *lastPos)
+	s.setResumePoint(txn.fileName, txn.pos)
+	if err := s.readProgress.Save(*curFile, *lastPos, "setpos"); err != nil {
+		LogErr("改位点后保存读取位点失败：%v", err)
+	}
+	if err := s.progress.Save(*curFile, *lastPos, "setpos"); err != nil {
+		LogErr("改位点后保存落库位点失败：%v", err)
+	}
+	UpdatePosMetrics(*curFile, *lastPos)
+	Log("位点已切换到 %s:%d", *curFile, *lastPos)
+	return nil
+}
+
 // Stop 请求停止。
 func (s *Subscriber) Stop() {
 	s.stopOnce.Do(func() { close(s.stop) })
@@ -775,11 +793,6 @@ func (s *Subscriber) onQueryOther(q, schema, curFile string,
 			s.setResumePoint(curFile, logPos)
 			return nil
 		}
-		if err := s.flushPending("DDL 前"); err != nil {
-			return err
-		}
-		// DDL 语句本身不带库名（客户端先 USE 了），必须把 QueryEvent.Schema
-		// 一起发过去，接收端才知道在哪个库执行。
 		if err := s.commitDDL(curFile, logPos, q, tgtSchema, txn.BatchID()); err != nil {
 			return err
 		}

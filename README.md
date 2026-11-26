@@ -24,8 +24,9 @@
 - **并发落库**：批内事务按行冲突分组，组间并行、组内串行；有不可判定事务时整批退化为严格串行，
   防止「后提交的旧镜像覆盖新值」。
 - **大事务**：按行数/字节识别，单独成批；不会被攒批队列拖住。
-- **本地事务缓存**：目标库长时间不可用、或进程重启时，已读出的事务可从本地补发，
-  不依赖源库 binlog 仍保留着。
+- **读/落解耦**：读取侧持续读 binlog 并写本地缓存（`read.json` 前进），落库由独立
+  消费者按位点顺序追（`progress.json` 前进）。目标库失联期间读取不中断、不丢数据；
+  缓存达到上限才暂停读取并告警。恢复后自动追平，不依赖源库旧 binlog。
 - **对账**：按主键等宽分桶算 XOR/SUM 指纹，差异桶下钻到具体行；支持定时对账与钉钉简报。
 - **可观测**：Prometheus 指标（`cdc_source_*` / `cdc_apply_*`）、健康检查、位点只前进、
   持续失败钉钉告警。
@@ -123,14 +124,19 @@ make build          # 产物在 bin/
 | 指标 | 含义 |
 |---|---|
 | `cdc_source_rows_total{op}` | 采集行数（按 c/u/d/ddl） |
-| `cdc_source_binlog_pos` | 当前位点 |
-| `cdc_source_pending_txns` | 攒批队列里待落库的事务数 |
+| `cdc_source_binlog_pos` | 读取位点（已读出并落盘） |
+| `cdc_source_spool_txns` / `_bytes` | 本地缓存里待落库的事务数与占用 |
+| `cdc_source_spool_paused` | 缓存达到上限、读取暂停 |
+| `cdc_source_pending_txns` | 同 `spool_txns`（兼容旧面板） |
 | `cdc_apply_rows_total{op}` | 落库行数 |
 | `cdc_apply_apply_seconds` | 单事务落库耗时 |
 | `cdc_apply_merged_groups` | 合并批切出的并发组数 |
 | `cdc_apply_progress_dropped_total` | 位点异步队列丢弃数（只影响崩溃后重放范围） |
 
-`cdc_source_pending_txns` 持续增长说明落库跟不上输入，先看目标库写入能力与 `CDC_MAX_OPEN_CONNS`。
+`progress.json` 是已落库位点，`read.json` 是已读并落盘位点。目标库不可用时
+`read.json` 继续前进、`progress.json` 不动、`cdc_source_spool_txns` 增长；
+恢复后消费者自动追平。缓存持续增长说明落库落后，先看目标库写入能力与
+`CDC_MAX_OPEN_CONNS`；`cdc_source_spool_paused=1` 表示缓存到顶、读取已暂停。
 
 ## 开发与测试
 

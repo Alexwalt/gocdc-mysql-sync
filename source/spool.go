@@ -115,9 +115,25 @@ func (sp *Spool) Write(t *TxnItem) error {
 	final := filepath.Join(sp.dir, spoolFileName(t.CommitFile, t.CommitPos))
 	tmp := final + ".tmp"
 
-	// 先写临时文件再原子改名：避免重放线程读到写了一半的 JSON
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	// 先写临时文件、fsync 后原子改名：避免重放线程读到写了一半的 JSON；
+	// read.json 会在这之后推进，文件没落盘就推进读取位点等于说谎。
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
 		return fmt.Errorf("写缓存失败：%w", err)
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return fmt.Errorf("写缓存失败：%w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return fmt.Errorf("缓存 fsync 失败：%w", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("缓存关闭失败：%w", err)
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		os.Remove(tmp)
@@ -303,6 +319,21 @@ func (sp *Spool) Cleanup() (removed int, err error) {
 		}
 	}
 	return removed, nil
+}
+
+// SpoolStats 返回缓存文件数与字节数（同 Stats，语义更明确）。
+func (sp *Spool) Clear() error {
+	if !sp.Enabled() {
+		return nil
+	}
+	txns, err := sp.List()
+	if err != nil {
+		return err
+	}
+	for _, t := range txns {
+		sp.Remove(t.CommitFile, t.CommitPos)
+	}
+	return nil
 }
 
 // Stats 返回缓存统计，供 /metrics 与排障使用。

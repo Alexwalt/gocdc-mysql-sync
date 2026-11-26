@@ -264,25 +264,27 @@ func printStatus(m map[string]any) {
 	if v, ok := m["paused_seconds"]; ok {
 		fmt.Printf("已暂停    %v 秒\n", v)
 	}
-	if v, ok := m["last_pos"]; ok && v != "" {
-		fmt.Printf("当前位点  %v\n", v)
+	if v, ok := m["read_pos"]; ok && v != "" {
+		fmt.Printf("读取位点  %v\n", v)
 	}
-	if v, ok := m["batches"]; ok {
-		fmt.Printf("已推送    %v 批\n", v)
+	if v, ok := m["applied_pos"]; ok && v != "" {
+		fmt.Printf("落库位点  %v\n", v)
 	}
-	if v, ok := m["rows_total"]; ok {
-		fmt.Printf("已处理    %v 行\n", v)
-	}
-	if v, ok := m["push_failed"]; ok {
-		fmt.Printf("推送失败  %v 次", v)
-		if f, isNum := toFloat(v); isNum && f > 0 {
-			// 非零就该查，但不必渲染成告警——偶发超时重试也会涨
-			fmt.Print("   ← 非 0，若持续增长请排查")
+	if v, ok := m["spool_txns"]; ok {
+		fmt.Printf("待落库    %v 个事务", v)
+		if f, ok := toFloat(v); ok && f > 0 {
+			fmt.Printf("（目标库落后或不可用，读取仍在继续）")
 		}
 		fmt.Println()
 	}
-	if v, ok := m["retries"]; ok {
-		fmt.Printf("重试      %v 次\n", v)
+	if v, ok := m["spool_bytes"]; ok {
+		fmt.Printf("缓存占用  %v 字节\n", v)
+	}
+	if v, ok := m["batches"]; ok {
+		fmt.Printf("已落库    %v 批\n", v)
+	}
+	if v, ok := m["rows_total"]; ok {
+		fmt.Printf("已读取    %v 行\n", v)
 	}
 	if v, ok := m["large_txn"]; ok {
 		fmt.Printf("大事务    %v 次\n", v)

@@ -5,6 +5,7 @@ package source
 // 生产实现见 applier.Local（同进程直连目标库）；测试用假实现即可，
 // 不需要数据库。
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -15,6 +16,9 @@ import (
 // 返回 *FatalPushError 表示确定性失败，订阅器停机并以退出码 1 结束；返回其它
 // error 表示可重试失败，订阅器不推进位点，由实现方自行决定重试节奏。
 type BatchApplier interface {
+	// Prepare 目标库就绪检查/初始化（建元数据表、核实隔离级别）。目标库
+	// 不可用时返回可重试错误，消费者会退避重试，读取侧不受影响。
+	Prepare(ctx context.Context) error
 	// PushOne 落地单个事务（或一条 DDL）。large 为 true 时是大事务。
 	PushOne(batchID string, ops []Rec, curFile string, pos int64, large bool) error
 	// PushMerged 落地一个合并批，批内事务各自幂等。

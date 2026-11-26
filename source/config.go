@@ -65,6 +65,10 @@ type Config struct {
 	TaskID      string
 	MetricsPort int
 
+	// DrainTimeout 停机时等待落库消费者排空本地缓存的最长秒数；超时的事务
+	// 留在 spool，下次启动继续消费。
+	DrainTimeout int
+
 	// CtlPort 运行时控制接口端口（仅回环）。0 表示关闭控制接口。
 	CtlPort int
 
@@ -127,6 +131,7 @@ func LoadConfig() (*Config, error) {
 
 		TaskID:          env("CDC_TASK_ID", "app"),
 		MetricsPort:     envInt("CDC_METRICS_PORT", 9101),
+		DrainTimeout:    envInt("CDC_DRAIN_TIMEOUT_SEC", 30),
 		CtlPort:         envInt("CDC_CTL_PORT", 9102),
 		CtlToken:        env("CDC_CTL_TOKEN", ""),
 		CtlAllowNoToken: envBool("CDC_CTL_ALLOW_NO_TOKEN", false),
@@ -155,6 +160,9 @@ func LoadConfig() (*Config, error) {
 	}
 	if strings.EqualFold(c.SpoolDir, "off") || strings.EqualFold(c.SpoolDir, "none") {
 		c.SpoolDir = ""
+	}
+	if c.SpoolDir == "" {
+		return nil, fmt.Errorf("读/落解耦依赖本地事务缓存，CDC_SPOOL_DIR 不能关闭")
 	}
 
 	c.Schemas = splitCSV(env("CDC_SCHEMAS", ""))
@@ -444,5 +452,8 @@ func SetupMetrics() {
 		"跳过的范围外 DDL 数（订阅库/表之外的表结构变更，不传播）")
 	Metrics.Declare("cdc_source_dropped_table_skipped_total", core.TypeCounter,
 		"跳过的已删除表行事件数（读到时源库已 DROP/RENAME 该表，待其后的 DDL 传播后两端一致）")
-	Metrics.Declare("cdc_source_pending_txns", core.TypeGauge, "攒批队列里待发的事务数")
+	Metrics.Declare("cdc_source_pending_txns", core.TypeGauge, "本地缓存里待落库的事务数")
+	Metrics.Declare("cdc_source_spool_txns", core.TypeGauge, "本地缓存文件数")
+	Metrics.Declare("cdc_source_spool_bytes", core.TypeGauge, "本地缓存占用字节")
+	Metrics.Declare("cdc_source_spool_paused", core.TypeGauge, "本地缓存达到上限导致读取暂停")
 }

@@ -101,6 +101,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
+	readProgress := source.NewReadProgress(cfg.OutDir)
 
 	// 目标库：构造落库服务，建元数据表，核实隔离级别。任一步失败都不启动——
 	// 带着错误隔离级别跑会持续死锁，比起不来更难排查。
@@ -115,10 +116,16 @@ func main() {
 	defer cancel()
 
 	if err := ap.InitMeta(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		if bcfg.Enabled {
+			fmt.Fprintf(os.Stderr, "初始化前必须连上目标库：%v\n", err)
+			os.Exit(1)
+		}
+		// 普通启动允许目标库暂不可用：读取侧继续读并落盘，消费者的 Prepare
+		// 会在目标库恢复后补建元数据表并开始追平。
+		source.LogWarn("目标库暂不可用（%v）：继续读取并落盘，落库端恢复后自动重试", err)
+	} else {
+		source.Log("元数据表就绪")
 	}
-	source.Log("元数据表就绪")
 	if err := ap.AcceptIsolation(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "启动中止：%v\n", err)
 		os.Exit(1)
@@ -127,7 +134,7 @@ func main() {
 	var file string
 	var pos int64
 	if bcfg.Enabled {
-		if err := prepareBootstrap(cfg, acfg, bcfg, progress); err != nil {
+		if err := prepareBootstrap(cfg, acfg, bcfg, progress, readProgress); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}
@@ -139,15 +146,25 @@ func main() {
 			fmt.Fprintf(os.Stderr, "初始化失败：%v\n", err)
 			os.Exit(1)
 		}
+		// 旧缓存属于旧位点；重建后必须清掉，否则消费者会把过期事务再落一遍。
+		sp := source.NewSpool(cfg.SpoolDir, cfg.SpoolKeep, cfg.SpoolMaxMB*1024*1024)
+		if err := sp.Clear(); err != nil {
+			fmt.Fprintf(os.Stderr, "清空本地缓存失败：%v\n", err)
+			os.Exit(1)
+		}
 		// 必须先落盘再开增量：否则进程在首批落库前崩溃，重启会从源库当前位置
-		// 重新开始，漏掉初始化期间产生的变更。
+		// 重新开始，漏掉初始化期间产生的变更。读取位点与落库位点都写。
 		if err := progress.Save(file, pos, "bootstrap"); err != nil {
-			fmt.Fprintf(os.Stderr, "初始化位点落盘失败：%v\n", err)
+			fmt.Fprintf(os.Stderr, "初始化落库位点落盘失败：%v\n", err)
+			os.Exit(1)
+		}
+		if err := readProgress.Save(file, pos, "bootstrap"); err != nil {
+			fmt.Fprintf(os.Stderr, "初始化读取位点落盘失败：%v\n", err)
 			os.Exit(1)
 		}
 		source.Log("初始化完成，增量起点 %s:%d", file, pos)
 	} else {
-		file, pos, err = resolveStart(cfg, progress)
+		file, pos, err = resolveStart(cfg, progress, readProgress)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
@@ -161,14 +178,10 @@ func main() {
 	local := applier.NewLocal(ctx, ap, cfg.TaskID)
 	sub := source.NewSubscriber(cfg, local, progress)
 
-	// 本地缓存清理：定期按保留期与大小上限删除；独立协程，不占落库路径。
-	source.StartSpoolCleaner(ctx, sub)
-
 	// 运行时控制：暂停 / 恢复 / 停止 / 改位点。
 	ctl := source.NewCtl()
 	ctl.SetStopFn(func() {
 		sub.Stop()
-		cancel()
 	})
 	sub.SetCtl(ctl)
 
@@ -190,8 +203,16 @@ func main() {
 			statsFn := func() map[string]any {
 				s := source.CurrentStats.Snapshot()
 				a := applier.CurrentStats.Snapshot()
+				spn, spb := sub.SpoolStats()
+				applied := ""
+				if pd, _ := progress.Load(); pd != nil && pd.BinlogFile != "" {
+					applied = fmt.Sprintf("%s:%d", pd.BinlogFile, pd.BinlogPos)
+				}
 				return map[string]any{
-					"last_pos":      s.LastPos,
+					"read_pos":      s.LastPos,
+					"applied_pos":   applied,
+					"spool_txns":    spn,
+					"spool_bytes":   spb,
 					"rows_total":    s.Rows,
 					"batches":       s.Batches,
 					"ddl":           s.DDL,
@@ -216,16 +237,21 @@ func main() {
 		<-sigCh
 		source.Log("收到停止信号，正在停机")
 		ctl.MarkStopped()
+		// 只停读取；消费者继续排空，由主流程等待 DrainTimeout 后取消。
 		sub.Stop()
-		cancel()
 	}()
 
 	if err := sub.Start(ctx, file, pos); err != nil {
 		source.LogErr("%v", err)
+		cancel()
 		ap.StopProgressWorker()
 		os.Exit(1)
 	}
 
+	// 读取已停，给消费者最多 DrainTimeout 秒把缓存排空；超时的事务留在 spool。
+	sub.Drain(time.Duration(cfg.DrainTimeout) * time.Second)
+	cancel()
+	sub.WaitConsumer(5 * time.Second)
 	ap.StopProgressWorker()
 	s := source.CurrentStats.Snapshot()
 	a := applier.CurrentStats.Snapshot()
@@ -238,7 +264,7 @@ func main() {
 // prepareBootstrap 初始化前置条件：有订阅范围、不是同一个实例、没有已存在的位点
 // （除非显式 FORCE 重做）。
 func prepareBootstrap(cfg *source.Config, acfg *applier.Config, bcfg *bootstrap.Config,
-	progress *source.Progress) error {
+	progress, readProgress *source.Progress) error {
 
 	if len(cfg.Schemas) == 0 {
 		return fmt.Errorf("CDC_BOOTSTRAP=1 时必须配置 CDC_SCHEMAS，拒绝导出全部库")
@@ -258,6 +284,10 @@ func prepareBootstrap(cfg *source.Config, acfg *applier.Config, bcfg *bootstrap.
 		source.LogWarn("位点文件损坏，FORCE=1 将继续初始化并覆盖：%v", err)
 		return nil
 	}
+	if rd, rerr := readProgress.Load(); rerr == nil && rd != nil && rd.BinlogFile != "" && !bcfg.Force {
+		return fmt.Errorf("已存在读取位点 %s:%d，说明初始化过。正常启动请去掉 CDC_BOOTSTRAP；"+
+			"确需清空重做请设 CDC_BOOTSTRAP_FORCE=1", rd.BinlogFile, rd.BinlogPos)
+	}
 	if pd != nil && pd.BinlogFile != "" && !bcfg.Force {
 		return fmt.Errorf("已存在位点 %s:%d，说明初始化过。正常启动请去掉 CDC_BOOTSTRAP；"+
 			"确需清空重做请设 CDC_BOOTSTRAP_FORCE=1", pd.BinlogFile, pd.BinlogPos)
@@ -266,27 +296,38 @@ func prepareBootstrap(cfg *source.Config, acfg *applier.Config, bcfg *bootstrap.
 }
 
 // resolveStart 决定从哪个位点开始读。
-// 优先级：显式指定（CDC_START_FILE/POS）> 本地 progress.json > 源库当前位点。
-// 显式指定时 StartForce 决定是否覆盖本地检查点，避免「临时指定一次位点」
-// 变成「每次重启都回退」。
-func resolveStart(cfg *source.Config, progress *source.Progress) (string, int64, error) {
-	local, err := progress.Load()
-	if err != nil {
-		// 位点文件损坏时不直接退出：只要显式给了位点（运维通常可从
-		// _cdc_applied 或备份反推），就用它覆盖损坏的文件，避免被迫手工 rm。
-		if cfg.StartFile != "" {
-			source.LogWarn(" %v，改用显式指定位点 %s:%d",
-				err, cfg.StartFile, cfg.StartPos)
-			// 立刻重写一份，避免下次启动又踩同一个损坏文件。
-			if e := progress.Save(cfg.StartFile, cfg.StartPos, "recovered"); e != nil {
-				source.LogErr("重写位点文件失败：%v（本次仍按显式位点运行）", e)
+// 优先级：显式指定（CDC_START_FILE/POS）> 本地 read.json（已读并落盘）>
+// progress.json（已落库）> 源库当前位点。显式指定时 StartForce 决定是否
+// 覆盖本地检查点，避免「临时指定一次位点」变成「每次重启都回退」。
+func resolveStart(cfg *source.Config, progress, readProgress *source.Progress) (string, int64, error) {
+	local, lerr := readProgress.Load()
+	fromRead := lerr == nil && local != nil && local.BinlogFile != ""
+	if lerr != nil {
+		source.LogWarn("读取位点文件损坏，回退到落库位点：%v", lerr)
+	}
+	if !fromRead {
+		var err error
+		local, err = progress.Load()
+		if err != nil {
+			// 位点文件损坏时不直接退出：只要显式给了位点（运维通常可从
+			// _cdc_applied 或备份反推），就用它覆盖损坏的文件，避免被迫手工 rm。
+			if cfg.StartFile != "" {
+				source.LogWarn(" %v，改用显式指定位点 %s:%d",
+					err, cfg.StartFile, cfg.StartPos)
+				// 立刻重写一份，避免下次启动又踩同一个损坏文件。
+				if e := progress.Save(cfg.StartFile, cfg.StartPos, "recovered"); e != nil {
+					source.LogErr("重写落库位点文件失败：%v（本次仍按显式位点运行）", e)
+				}
+				if e := readProgress.Save(cfg.StartFile, cfg.StartPos, "recovered"); e != nil {
+					source.LogErr("重写读取位点文件失败：%v（本次仍按显式位点运行）", e)
+				}
+				return cfg.StartFile, cfg.StartPos, nil
 			}
-			return cfg.StartFile, cfg.StartPos, nil
+			return "", 0, fmt.Errorf("%w\n"+
+				"本地位点文件已损坏且未指定 CDC_START_FILE。两种处理方式：\n"+
+				"  ① 从 _cdc_applied 反推位点后显式指定（推荐）\n"+
+				"  ② 删除该文件让它从源库当前位点重读（会漏掉此前的变更）", err)
 		}
-		return "", 0, fmt.Errorf("%w\n"+
-			"本地位点文件已损坏且未指定 CDC_START_FILE。两种处理方式：\n"+
-			"  ① 从 _cdc_applied 反推位点后显式指定（推荐）\n"+
-			"  ② 删除该文件让它从源库当前位点重读（会漏掉此前的变更）", err)
 	}
 
 	if cfg.StartFile != "" && (cfg.StartForce || local == nil) {
@@ -295,8 +336,12 @@ func resolveStart(cfg *source.Config, progress *source.Progress) (string, int64,
 		return cfg.StartFile, cfg.StartPos, nil
 	}
 	if local != nil && local.BinlogFile != "" {
-		source.Log("从本地进度续读 %s:%d（batch=%s，更新于 %s）",
-			local.BinlogFile, local.BinlogPos, local.BatchID, local.UpdatedAt)
+		which := "落库位点"
+		if fromRead {
+			which = "读取位点"
+		}
+		source.Log("从本地%s续读 %s:%d（batch=%s，更新于 %s）",
+			which, local.BinlogFile, local.BinlogPos, local.BatchID, local.UpdatedAt)
 		return local.BinlogFile, local.BinlogPos, nil
 	}
 

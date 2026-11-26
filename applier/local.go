@@ -40,6 +40,14 @@ func (l *Local) SetRetryHook(fn func(reason, file string, pos int64)) {
 	l.onRetry = fn
 }
 
+// Prepare 建元数据表并核实隔离级别。目标库不可用时返回错误，由消费者重试。
+func (l *Local) Prepare(ctx context.Context) error {
+	if err := l.A.InitMeta(ctx); err != nil {
+		return err
+	}
+	return l.A.AcceptIsolation(ctx)
+}
+
 // PushOne 落地单个事务或一条 DDL。
 func (l *Local) PushOne(batchID string, recs []source.Rec, curFile string, pos int64, large bool) error {
 	ops, err := toOps(recs)
@@ -57,6 +65,9 @@ func (l *Local) PushOne(batchID string, recs []source.Rec, curFile string, pos i
 			return fatal
 		}
 		l.waitRetry(err, curFile, pos)
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
 	}
 }
 
@@ -100,6 +111,9 @@ func (l *Local) PushMerged(batch []*source.TxnItem) error {
 		}
 		last := batch[len(batch)-1]
 		l.waitRetry(err, last.CommitFile, last.CommitPos)
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
 	}
 }
 

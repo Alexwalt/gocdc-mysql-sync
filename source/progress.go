@@ -33,6 +33,13 @@ func NewProgress(dir string) *Progress {
 	return &Progress{path: filepath.Join(dir, "progress.json")}
 }
 
+// NewReadProgress 读取位点 read.json：只表示「已读出并 fsync 到本地缓存」，
+// 与 progress.json（已成功落库）分开。目标库失联时 read.json 继续前进，
+// progress.json 不动。
+func NewReadProgress(dir string) *Progress {
+	return &Progress{path: filepath.Join(dir, "read.json")}
+}
+
 // CheckWritable 启动自检：输出目录必须可写。等第一次 Save 才发现就晚了——
 // 写不进去时推送仍正常、只有零星 ERROR，重启才暴露，且目录不可写等于每次
 // 重启都从头重放 binlog。非 root 运行时挂载目录默认属 root（755 不可写），

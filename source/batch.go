@@ -259,45 +259,9 @@ func (s *Subscriber) shouldFlush() bool {
 func (s *Subscriber) submitTxn(curFile string, lastPos int64,
 	curOps []Rec, curBytes int, txn *TxnTracker) error {
 
-	batchID := txn.BatchID()
-
-	if !s.cfg.BatchMerge {
-		return s.commitTxn(curFile, lastPos, curOps, curBytes, batchID)
-	}
-
-	// 大事务不并入合并批，单独走分片推送：合并批把 N 个事务捆成一次请求、
-	// 接收端批内串行，混入几千行的大事务会把单批拖到秒级、吞吐掉到
-	// 输入的几十分之一，积压无限增长。隔离后走 pushSharded 按字节切片，
-	// 原子性不受影响。判断用本事务自己的行数/字节数：批累计到阈值该做
-	// 的是 flush，不是把当前事务踢出去。
-	if core.IsLargeTxn(len(curOps), curBytes,
-		s.cfg.LargeTxnRows, s.cfg.LargeTxnBytes) {
-
-		// 先把已攒的小事务发走，保持位点顺序。
-		// 顺序很重要：大事务的位点在后，必须先让小事务落库。
-		if len(s.pending) > 0 {
-			if err := s.flushPending("大事务前置"); err != nil {
-				return err
-			}
-		}
-		Log("大事务 %s 单独分片推送（%d 行，%d 字节）",
-			batchID, len(curOps), curBytes)
-		return s.commitTxn(curFile, lastPos, curOps, curBytes, batchID)
-	}
-
-	item := &TxnItem{
-		BatchID: batchID, Ops: curOps,
-		CommitFile: curFile, CommitPos: lastPos,
-		PlainBytes: curBytes,
-	}
-	if !s.enqueueTxn(item) {
-		// 空事务：没有 ops 可推，只推进位点
-		return s.commitTxn(curFile, lastPos, curOps, curBytes, batchID)
-	}
-	if s.shouldFlush() {
-		return s.flushPending("攒满")
-	}
-	return nil
+	// 读侧不再直接落库：事务立即落盘，由独立消费者按位点顺序应用。
+	// 目标库失联时消费者停在队头重试，读侧继续读并把后续事务写盘。
+	return s.commitTxn(curFile, lastPos, curOps, curBytes, txn.BatchID())
 }
 
 // lingerLoop 定时兑现 linger。主循环阻塞在 binlog 读上，而空闲时刻恰恰最
@@ -439,44 +403,15 @@ func (s *Subscriber) doBatchMerged(batch []*TxnItem, reason string) error {
 	return nil
 }
 
-// commitTxn 落库单个事务。
+// commitTxn 把一个事务写入本地缓存并推进读取位点。
+// 落库由 applyLoop 异步完成；这里不再等待目标库。
 func (s *Subscriber) commitTxn(curFile string, pos int64,
 	ops []Rec, nbytes int, batchID string) error {
 
-	if len(ops) == 0 {
-		// 空事务：只推进位点，不落库
-		if err := s.progress.Save(curFile, pos, batchID); err != nil {
-			LogErr("保存位点失败：%v", err)
-		}
-		return nil
-	}
-
-	// 大事务与单事务路径也要写缓存：目标库长时间不可用时，位点不会推进，
-	// 源库 binlog 一旦被清理，没有缓存就只能丢数据。
-	s.spoolWrite([]*TxnItem{{
+	return s.enqueueSpool(&TxnItem{
 		BatchID: batchID, Ops: ops, CommitFile: curFile,
 		CommitPos: pos, PlainBytes: nbytes,
-	}})
-
-	large := core.IsLargeTxn(len(ops), nbytes,
-		s.cfg.LargeTxnRows, s.cfg.LargeTxnBytes)
-	if err := s.applier.PushOne(batchID, ops, curFile, pos, large); err != nil {
-		// 单事务路径也要计告警：小流量场景（每分钟几笔）不会走 linger
-		// 合并批，全靠这条路径。漏了这里等于小流量时告警失效。
-		s.alert.onFailure(err.Error(), curFile, pos, len(ops))
-		return err
-	}
-	s.spool.Remove(curFile, pos)
-	if err := s.progress.Save(curFile, pos, batchID); err != nil {
-		LogErr("保存位点失败：%v", err)
-	}
-	Metrics.Set("cdc_source_binlog_pos", nil, float64(pos))
-	CurrentStats.Set("last_pos", fmt.Sprintf("%s:%d", curFile, pos))
-	CurrentStats.Inc("batches", 1)
-	// 成功即报恢复：否则失败状态的计时会一直挂着，下次失败时
-	// 「已持续失败」的时长会把中间那段时间也算进去。
-	s.alert.onSuccess()
-	return nil
+	})
 }
 
 // commitDDL 落库一条 DDL。
@@ -487,26 +422,21 @@ func (s *Subscriber) commitTxn(curFile string, pos int64,
 // schema 参数：binlog 里的 DDL 语句不带库名（客户端先 USE 了），目标端直接
 // 执行会报 "No database selected"；库名在 QueryEvent.Schema 里，随记录一起
 // 传下去，执行前先 USE 一下。
+// commitDDL 把一条 DDL 写入本地缓存并推进读取位点；执行由消费者负责。
 func (s *Subscriber) commitDDL(curFile string, pos int64, q, schema, txnBatchID string) error {
 	batchID := DDLBatchID(curFile, pos)
 	rec := NewRec("ddl", schema, "", fmt.Sprintf("%s:%d", curFile, pos), nil, nil)
 	rec["sql"] = q
 
-	s.spoolWrite([]*TxnItem{{
+	if err := s.enqueueSpool(&TxnItem{
 		BatchID: batchID, Ops: []Rec{rec}, CommitFile: curFile,
 		CommitPos: pos, PlainBytes: len(q),
-	}})
-
-	if err := s.applier.PushOne(batchID, []Rec{rec}, curFile, pos, false); err != nil {
+	}); err != nil {
 		return err
 	}
-	s.spool.Remove(curFile, pos)
 	CurrentStats.Inc("ddl", 1)
 	Metrics.Inc("cdc_source_ddl_total", nil, 1)
 	InvalidateTableCache()
-	if err := s.progress.Save(curFile, pos, batchID); err != nil {
-		LogErr("保存位点失败：%v", err)
-	}
 	return nil
 }
 
