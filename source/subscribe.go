@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -214,6 +215,8 @@ func (s *Subscriber) binlogSyncerConfig() replication.BinlogSyncerConfig {
 		User:     cfg.SRCUser,
 		Password: cfg.SRCPassword,
 		Charset:  cfg.SRCCharset,
+		// go-mysql 默认 slog 输出是 UTC 且没有组件/级别前缀，接到本包格式上。
+		Logger: NewSlogLogger(slog.LevelInfo),
 		// 心跳：空闲时让 ReadBinlogEvent 有返回，从而能接住停止信号。
 		// 不设的话主循环会永久阻塞在 socket 读上，Ctrl+C 要等下一个事务。
 		HeartbeatPeriod: time.Duration(cfg.Heartbeat) * time.Second,

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,15 +38,21 @@ func main() {
 
 	bcfg := bootstrap.LoadConfig()
 
-	source.Log("%s %s 启动 task=%s server_id=%d",
-		source.AppName, source.AppVersion, cfg.TaskID, cfg.ServerID)
-	source.Log("源库 %s:%d 目标库 %s:%d/%s 元数据库 %s",
-		cfg.SRCHost, cfg.SRCPort, acfg.DSTHost, acfg.DSTPort, acfg.DSTUser, acfg.MetaDB)
-	source.Log("库过滤=%s 表过滤=%s", listOrAll(cfg.Schemas), listOrAll(cfg.Tables))
-	source.Log("大事务阈值 行数>=%d 或 字节>=%d",
-		cfg.LargeTxnRows, cfg.LargeTxnBytes)
-	source.Log("严格列校验 %s 演练模式 %s 本地缓存 %s",
-		onOff(acfg.StrictCols), onOff(acfg.DryRun), cfg.SpoolDir)
+	// Welcome 横幅：多行 INFO，逐行带时间与 [组件][级别] 前缀。
+	source.Log("%s", strings.Join([]string{
+		"============================================================",
+		fmt.Sprintf(" Welcome to %s %s", source.AppName, source.AppVersion),
+		fmt.Sprintf(" 任务号 %s   server_id %d   初始化 %s",
+			cfg.TaskID, cfg.ServerID, onOff(bcfg.Enabled)),
+		fmt.Sprintf(" 源库 %s:%d   目标库 %s:%d/%s   元数据库 %s",
+			cfg.SRCHost, cfg.SRCPort, acfg.DSTHost, acfg.DSTPort, acfg.DSTUser, acfg.MetaDB),
+		fmt.Sprintf(" 同步范围 库=%s 表=%s", listOrAll(cfg.Schemas), listOrAll(cfg.Tables)),
+		fmt.Sprintf(" 大事务阈值 行数>=%d 或 字节>=%d",
+			cfg.LargeTxnRows, cfg.LargeTxnBytes),
+		fmt.Sprintf(" 严格列校验 %s   演练模式 %s   本地缓存 %s",
+			onOff(acfg.StrictCols), onOff(acfg.DryRun), cfg.SpoolDir),
+		"============================================================",
+	}, "\n"))
 
 	if acfg.SkipProgress {
 		// 启动就吼一声：排障时能看到「位点不推进」是自己配的，而不是以为同步断了。
