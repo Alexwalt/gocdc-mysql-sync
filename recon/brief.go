@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -349,16 +350,22 @@ func (d *DingTalk) SendMarkdown(title, text string) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("钉钉响应异常（HTTP %d）", resp.StatusCode)
+	}
 	var out struct {
-		ErrCode int    `json:"errcode"`
+		ErrCode *int   `json:"errcode"`
 		ErrMsg  string `json:"errmsg"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out); err != nil {
 		return fmt.Errorf("解析钉钉响应失败（HTTP %d）：%w", resp.StatusCode, err)
 	}
-	if out.ErrCode != 0 {
+	if out.ErrCode == nil {
+		return fmt.Errorf("钉钉响应缺少 errcode")
+	}
+	if *out.ErrCode != 0 {
 		// 常见：310000 sign not match（加签错）、310000 keywords not in content
-		return fmt.Errorf("钉钉返回错误：code=%d msg=%s", out.ErrCode, out.ErrMsg)
+		return fmt.Errorf("钉钉返回错误：code=%d msg=%s", *out.ErrCode, out.ErrMsg)
 	}
 	return nil
 }

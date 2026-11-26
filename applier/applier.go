@@ -81,6 +81,9 @@ func New(cfg *Config) (*Applier, error) {
 		"transaction_isolation": "'" + dsnIsolationName(iso) + "'",
 		"time_zone":             "'" + core.TzSuffix() + "'",
 	}
+	if cfg.DSTTLS {
+		mc.TLSConfig = "true"
+	}
 	dsn := mc.FormatDSN()
 
 	db, err := sql.Open("mysql", dsn)

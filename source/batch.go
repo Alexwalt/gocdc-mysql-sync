@@ -345,6 +345,8 @@ func (s *Subscriber) lingerLoop(stop chan struct{}) {
 
 // flushPending 把待发队列一次性推出去，成功后推进位点。
 func (s *Subscriber) flushPending(reason string) error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
 	s.pendMu.Lock()
 	batch := s.pending
 	if len(batch) == 0 {

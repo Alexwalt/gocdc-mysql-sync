@@ -1,0 +1,29 @@
+# Apply together with docker-compose.yaml using --profile web.
+services:
+  sync:
+    ports:
+      - "127.0.0.1:${CDC_WEB_HOST_PORT:-9180}:9180"
+
+  web:
+    profiles: ["web"]
+    build:
+      context: ..
+      dockerfile: deploy/build/Dockerfile.web
+    # The existing worker control port stays reachable only within its namespace.
+    network_mode: service:sync
+    depends_on:
+      - sync
+    restart: unless-stopped
+    environment:
+      CDC_WEB_LISTEN: 0.0.0.0:9180
+      CDC_WEB_TASKS_FILE: /etc/cdc/tasks.json
+      CDC_WEB_PUBLIC_ORIGIN: "${CDC_WEB_PUBLIC_ORIGIN:?set the public browser origin}"
+      CDC_WEB_OIDC_ISSUER: "${CDC_WEB_OIDC_ISSUER:?set the Passport issuer}"
+      CDC_WEB_OIDC_CLIENT_ID: "${CDC_WEB_OIDC_CLIENT_ID:?set the Passport client ID}"
+      CDC_WEB_OIDC_CLIENT_SECRET: "${CDC_WEB_OIDC_CLIENT_SECRET:?set the Passport client secret}"
+      CDC_WEB_OPERATORS: "${CDC_WEB_OPERATORS:-}"
+      CDC_WEB_ALLOW_HTTP: "${CDC_WEB_ALLOW_HTTP:-0}"
+      CDC_CTL_TOKEN: "${CDC_CTL_TOKEN:?set a worker control token}"
+    volumes:
+      - ./web-tasks.json:/etc/cdc/tasks.json:ro
+      - ./data/recon:/var/log/cdc/recon:ro

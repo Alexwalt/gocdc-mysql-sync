@@ -14,6 +14,29 @@ import (
 	"time"
 )
 
+func TestPrimaryKeyUpdateIsNotBatched(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		pk     []string
+		cols   []string
+		want   bool
+	}{
+		{"primary key update", OpUpdate, []string{"id"}, []string{"id", "name"}, false},
+		{"primary key update with key last", OpUpdate, []string{"id"}, []string{"name", "id"}, false},
+		{"non-key update", OpUpdate, []string{"id"}, []string{"name"}, true},
+		{"insert with primary key", OpCreate, []string{"id"}, []string{"id", "name"}, true},
+		{"composite key update", OpUpdate, []string{"id", "seq"}, []string{"name"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt := pendingStmt{action: tc.action, pk: tc.pk, cols: tc.cols}
+			if got := stmt.canBatch(); got != tc.want {
+				t.Errorf("canBatch() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestBuildBatchUpdateArgsOrder 参数顺序必须与 SQL 里的 ? 严格对应。
 // 参数按「列循环、每列遍历所有行」排列，最后是 WHERE 主键；写反了不报错，只会把 A 行的值写到 B 行。
 func TestBuildBatchUpdateArgsOrder(t *testing.T) {

@@ -24,9 +24,10 @@ build:
 	         go build -o bin/cdc-sync ./cmd/cdcsync && \
 	         go build -o bin/cdc-recon ./cmd/cdcrecon && \
 	         go build -o bin/cdcctl ./cmd/cdcctl && \
+	         go build -o bin/cdc-web ./cmd/cdcweb && \
 	         go build -o bin/loadgen ./loadgen && \
 	         go build -o bin/loadgen-multi ./cmd/loadgen-multi && \
-	         echo '构建完成：bin/cdc-sync bin/cdc-recon bin/cdcctl bin/loadgen bin/loadgen-multi'"
+	         echo '构建完成：bin/cdc-sync bin/cdc-recon bin/cdcctl bin/cdc-web bin/loadgen bin/loadgen-multi'"
 
 ## tidy: 整理依赖并重新生成 go.sum（改 import 后要跑）
 tidy:

@@ -11,6 +11,7 @@ package source
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"strings"
@@ -106,6 +107,7 @@ type Subscriber struct {
 	pendingBytes int
 	pendingSince time.Time
 	pendMu       sync.Mutex
+	flushMu      sync.Mutex
 
 	// 退出信号
 	stop     chan struct{}
@@ -146,6 +148,13 @@ type Subscriber struct {
 	// 行事件取列名的实现，nil 时回退到 colsFor（查 information_schema）。
 	// 单独提出来是为了让 rowsColNames 的分流决策可以脱离源库测试。
 	colsForFn func(schema, table string) ([]string, error)
+}
+
+// PendingTransactions reports committed source transactions queued for sending.
+func (s *Subscriber) PendingTransactions() int {
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	return len(s.pending)
 }
 
 // setResumePoint 记录最近一次确认提交的位点。
@@ -206,7 +215,7 @@ func NewSubscriber(cfg *Config, ap BatchApplier, progress *Progress) *Subscriber
 // 避免两处漂移（缺心跳周期时空闲会永久阻塞在 socket 读上）。
 func (s *Subscriber) binlogSyncerConfig() replication.BinlogSyncerConfig {
 	cfg := s.cfg
-	return replication.BinlogSyncerConfig{
+	config := replication.BinlogSyncerConfig{
 		ServerID: cfg.ServerID,
 		Flavor:   "mysql",
 		Host:     cfg.SRCHost,
@@ -226,6 +235,10 @@ func (s *Subscriber) binlogSyncerConfig() replication.BinlogSyncerConfig {
 		// JSONB 原序。
 		RenderJSONAsMySQLText: true,
 	}
+	if cfg.SRCTLS {
+		config.TLSConfig = &tls.Config{ServerName: cfg.SRCHost, MinVersion: tls.VersionTLS12}
+	}
+	return config
 }
 
 func (s *Subscriber) Start(ctx context.Context, file string, pos int64) error {
@@ -369,13 +382,17 @@ func (s *Subscriber) startOnce(ctx context.Context, file string, pos int64) erro
 		default:
 		}
 
-		// 暂停门闸放循环顶部：暂停点永远落在事务边界上（事务中途停会残缺，
-		// 恢复后行为不可预测），代价是生效延迟「一批处理时间」。顺便在这里
-		// 检查改位点请求——改位点要重建读取流，流只被这个循环持有。
-		if s.ctl != nil {
-			if err := s.ctl.WaitIfPaused(s.stop); err != nil {
-				CurrentStats.Set("exit_reason", "暂停期间收到停止信号")
-				return nil
+		// Pause and reposition only between transactions.
+		if s.ctl != nil && !txn.Opened() {
+			if err := s.ctl.waitIfPaused(s.stop, func() error { return s.flushPending("暂停前") }); err != nil {
+				return fmt.Errorf("暂停前发送待发事务失败：%w", err)
+			}
+			select {
+			case <-s.stop:
+				continue
+			case <-ctx.Done():
+				continue
+			default:
 			}
 			if req := s.ctl.TakeSetPos(); req != nil {
 				Log("应用改位点请求：%s:%d → %s:%d", curFile, lastPos, req.File, req.Pos)
@@ -773,6 +790,9 @@ func (s *Subscriber) onQueryOther(q, schema, curFile string,
 			return nil
 		}
 		if err := s.flushPending("DDL 前"); err != nil {
+			return err
+		}
+		if err := s.reviewDDL(PendingDDL{File: curFile, Position: logPos, Schema: tgtSchema, Table: tgtTable, SQL: q}); err != nil {
 			return err
 		}
 		// DDL 语句本身不带库名（客户端先 USE 了），必须把 QueryEvent.Schema

@@ -1,0 +1,12 @@
+[
+  {
+    "id": "app",
+    "name": "生产到预发",
+    "source": "生产 RDS",
+    "target": "预发 MySQL",
+    "tables": ["app_db.t_user", "app_db.t_goods"],
+    "control_url": "http://127.0.0.1:9102",
+    "token_env": "CDC_CTL_TOKEN",
+    "report_path": "/var/log/cdc/recon/latest.json"
+  }
+]

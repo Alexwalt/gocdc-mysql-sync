@@ -36,6 +36,7 @@ type Config struct {
 	DSTUser     string
 	DSTPassword string
 	DSTCharset  string
+	DSTTLS      bool
 
 	// 元数据表所在库
 	MetaDB string
@@ -47,6 +48,7 @@ type Config struct {
 	StrictCols bool
 	Isolation  string
 	DryRun     bool
+	SkipDDL    bool
 
 	// 位点
 	DeferProgressAsync bool
@@ -59,7 +61,8 @@ type Config struct {
 	// MaxOpenConns 目标库连接池上限，同时决定落库并发组的并行度上限（见 ApplyMerged）：
 	// 组数超过连接数时多出的组阻塞在取连接上。默认 32 实测 800 TPS 够用，
 	// 并留余量给位点消费线程。
-	MaxOpenConns int
+	MaxOpenConns     int
+	ApplyConcurrency int
 
 	GCInterval int
 
@@ -75,6 +78,7 @@ func LoadConfig() (*Config, error) {
 		DSTUser:     env("DST_USER", "root"),
 		DSTPassword: env("DST_PASSWORD", ""),
 		DSTCharset:  env("DST_CHARSET", "utf8mb4"),
+		DSTTLS:      envBool("DST_TLS", false),
 		MetaDB:      env("CDC_META_DB", "cdc_meta"),
 
 		StrictCols:         envBool("CDC_STRICT_COLUMNS", true),
@@ -85,9 +89,17 @@ func LoadConfig() (*Config, error) {
 		MetaTTL:            envInt("CDC_META_TTL", 60),
 		MetaTTLProblem:     envInt("CDC_META_TTL_PROBLEM", 2),
 		MaxOpenConns:       envInt("CDC_MAX_OPEN_CONNS", 32),
+		ApplyConcurrency:   envInt("CDC_APPLY_CONCURRENCY", 0),
 		GCInterval:         envInt("CDC_GC_INTERVAL", 3600),
 		SkipProgress:       envBool("CDC_SKIP_PROGRESS", false),
 	}
+
+	// An invalid value must not silently enable target DDL.
+	skipDDL, err := strconv.ParseBool(env("CDC_SKIP_DDL", "false"))
+	if err != nil {
+		return nil, fmt.Errorf("CDC_SKIP_DDL 必须是布尔值：%w", err)
+	}
+	c.SkipDDL = skipDDL
 
 	// 库白名单
 	c.Schemas = make(map[string]bool)

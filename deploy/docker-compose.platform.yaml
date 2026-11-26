@@ -1,0 +1,70 @@
+name: gocdc-platform
+
+services:
+  frontend:
+    image: gocdc-platform-frontend:local
+    build:
+      context: ./platform-image
+      dockerfile_inline: |
+        FROM scratch
+        COPY cdc-web /app/cdc-web
+        ENTRYPOINT ["/app/cdc-web", "frontend"]
+    restart: unless-stopped
+    network_mode: host
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: "0.25"
+    mem_limit: 96m
+    environment:
+      CDC_FRONTEND_PUBLIC_LISTEN: "${CDC_FRONTEND_PUBLIC_LISTEN:?public listener required}"
+      CDC_FRONTEND_LOCAL_LISTEN: "${CDC_FRONTEND_LOCAL_LISTEN:-127.0.0.1:19181}"
+    depends_on:
+      - backend
+  backend:
+    image: gocdc-platform-backend:local
+    build:
+      context: ./platform-image
+      dockerfile_inline: |
+        FROM registry.group-ds.com/mirrors/percona/percona-server:8.0.36-28.1-multi
+        COPY cdc-web cdc-sync /app/
+        ENTRYPOINT ["/app/cdc-web"]
+        CMD []
+    restart: unless-stopped
+    network_mode: host
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: "2.00"
+    mem_limit: 2g
+    stop_grace_period: 30s
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    env_file:
+      - path: /etc/gocdc-web/shared.env
+        format: raw
+      - path: /etc/gocdc-web/web.env
+        format: raw
+      - path: /etc/gocdc-web/oidc.env
+        required: false
+        format: raw
+      - path: /etc/gocdc-web/platform.env
+        format: raw
+    environment:
+      CDC_WEB_LISTEN: 127.0.0.1:19184
+      CDC_WEB_BOOTSTRAP_LISTEN: 127.0.0.1:19185
+      CDC_WEB_BOOTSTRAP_ORIGIN_LISTEN: "${CDC_FRONTEND_LOCAL_LISTEN:-127.0.0.1:19181}"
+      CDC_WEB_PUBLIC_ORIGIN: "${CDC_WEB_PUBLIC_ORIGIN:?public origin required}"
+      CDC_RUNNER_STATE_DIR: /var/lib/gocdc-platform
+      # sqlite is the default embedded metadata store. Switch to mysql by
+      # setting CDC_STORAGE_DRIVER=mysql and CDC_STORAGE_MYSQL_DSN in .env.
+      CDC_STORAGE_DRIVER: "${CDC_STORAGE_DRIVER:-sqlite}"
+      CDC_STORAGE_SQLITE_PATH: "${CDC_STORAGE_SQLITE_PATH:-/var/lib/gocdc-platform/gocdc.db}"
+      CDC_STORAGE_MYSQL_DSN: "${CDC_STORAGE_MYSQL_DSN:-}"
+      HOME: /tmp
+    volumes:
+      - /etc/gocdc-web/tasks.json:/etc/gocdc-web/tasks.json:ro
+      - /var/lib/gocdc-web-reports:/var/lib/gocdc-web-reports:ro
+      - /var/lib/gocdc-platform:/var/lib/gocdc-platform

@@ -34,6 +34,7 @@ type Config struct {
 	SRCUser     string
 	SRCPassword string
 	SRCCharset  string
+	SRCTLS      bool
 	ServerID    uint32
 
 	// 采集范围
@@ -41,9 +42,10 @@ type Config struct {
 	Tables  []string
 
 	// 起点
-	StartFile  string
-	StartPos   int64
-	StartForce bool
+	StartFile    string
+	StartPos     int64
+	StartForce   bool
+	DDLReviewDir string
 
 	// 攒批
 	BatchMerge    bool
@@ -106,11 +108,13 @@ func LoadConfig() (*Config, error) {
 		SRCUser:     env("SRC_USER", "root"),
 		SRCPassword: env("SRC_PASSWORD", ""),
 		SRCCharset:  env("SRC_CHARSET", "utf8mb4"),
+		SRCTLS:      envBool("SRC_TLS", false),
 		ServerID:    uint32(envInt("CDC_SERVER_ID", 1001)),
 
-		StartFile:  env("CDC_START_FILE", ""),
-		StartPos:   int64(envInt("CDC_START_POS", 0)),
-		StartForce: envBool("CDC_START_FORCE", false),
+		StartFile:    env("CDC_START_FILE", ""),
+		StartPos:     int64(envInt("CDC_START_POS", 0)),
+		StartForce:   envBool("CDC_START_FORCE", false),
+		DDLReviewDir: os.Getenv("CDC_DDL_REVIEW_DIR"),
 
 		BatchMerge: envBool("CDC_BATCH_MERGE", true),
 		// 默认 64，不是 8。该值直接决定吞吐上限：落库端按行冲突把批内事务分组

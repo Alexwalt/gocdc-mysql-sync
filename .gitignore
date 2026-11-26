@@ -35,3 +35,6 @@ Thumbs.db
 coverage.*
 # Windows 本地构建产物
 *.exe
+
+# Web deployment task inventory
+deploy/web-tasks.json

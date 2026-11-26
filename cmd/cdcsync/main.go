@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -68,8 +69,11 @@ func main() {
 	mc.User = cfg.SRCUser
 	mc.Passwd = cfg.SRCPassword
 	mc.Net = "tcp"
-	mc.Addr = fmt.Sprintf("%s:%d", cfg.SRCHost, cfg.SRCPort)
+	mc.Addr = net.JoinHostPort(cfg.SRCHost, strconv.Itoa(cfg.SRCPort))
 	mc.ParseTime = false
+	if cfg.SRCTLS {
+		mc.TLSConfig = "true"
+	}
 	mc.Params = map[string]string{"charset": cfg.SRCCharset}
 
 	srcDB, err := sql.Open("mysql", mc.FormatDSN())
@@ -154,8 +158,12 @@ func main() {
 			statsFn := func() map[string]any {
 				s := source.CurrentStats.Snapshot()
 				a := applier.CurrentStats.Snapshot()
+				checkpoint, _ := progress.Load()
 				return map[string]any{
 					"last_pos":      s.LastPos,
+					"skip_ddl":      acfg.SkipDDL,
+					"checkpoint":    checkpoint,
+					"pending_txns":  sub.PendingTransactions(),
 					"rows_total":    s.Rows,
 					"batches":       s.Batches,
 					"ddl":           s.DDL,

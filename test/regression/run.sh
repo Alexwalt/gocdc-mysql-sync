@@ -57,8 +57,8 @@ build() {
 }
 
 up() {
-  log "启动两个 MySQL 容器（源 $SPORT / 目标 $DPORT）"
-  docker rm -f "$SRC" "$DST" >/dev/null 2>&1 || true
+  log "启动两个 MySQL 容器（源 $SPORT / 目标 ${DPORT}）"
+  docker rm -fv "$SRC" "$DST" >/dev/null 2>&1 || true
   docker run -d --name "$SRC" -e MYSQL_ROOT_PASSWORD="$PW" -p 127.0.0.1:"$SPORT":3306 \
     mysql:8.0 --server-id=101 --log-bin=mysql-bin --binlog-format=ROW \
     --binlog-row-image=FULL >/dev/null || die "源库启动失败"
@@ -87,11 +87,13 @@ SQL
   tail -12 "$WORK/01.log"
 
   log "记录位点并全量 dump 到目标库"
-  src -N -e "SHOW MASTER STATUS" | awk '{print $1, $2}' > "$WORK/pos" || die "取位点失败"
-  cat "$WORK/pos"
   docker exec "$SRC" mysqldump -uroot -p"$PW" --single-transaction \
     --source-data=2 --set-gtid-purged=OFF --databases cdc_regression \
     > "$WORK/dump.sql" || die "dump 失败"
+  LC_ALL=C sed -nE "s/.*(SOURCE|MASTER)_LOG_FILE='([^']+)', (SOURCE|MASTER)_LOG_POS=([0-9]+).*/\2 \4/p" \
+    "$WORK/dump.sql" > "$WORK/pos" || die "读取快照位点失败"
+  [ -s "$WORK/pos" ] || die "快照未包含 binlog 位点"
+  cat "$WORK/pos"
   dstin < "$WORK/dump.sql" || die "导入目标库失败"
   dst -e "SELECT COUNT(*) AS t_user_rows FROM cdc_regression.t_user" || die "目标库校验失败"
 }
@@ -124,12 +126,12 @@ wait_catchup() {
   while [ $i -lt 300 ]; do
     read -r f p <<< "$(dst -N -e "SELECT binlog_file, binlog_pos FROM cdc_meta._cdc_progress WHERE task_id='reg'" 2>/dev/null)"
     if [ -n "${f:-}" ] && { [ "$f" \> "$tf" ] || { [ "$f" = "$tf" ] && [ "$p" -ge "$tp" ]; }; }; then
-      log "已追平：目标 $f:$p，源端 $tf:$tp"
+      log "已追平：目标 ${f}:${p}，源端 $tf:$tp"
       return 0
     fi
     sleep 2; i=$((i+1))
   done
-  die "300 秒内未追平（目标 ${f:-}:${p:-} / 源端 $tf:$tp），看 $WORK/sync.log"
+  die "300 秒内未追平（目标 ${f:-}:${p:-} / 源端 ${tf}:${tp}），看 $WORK/sync.log"
 }
 
 verify() {
@@ -141,6 +143,20 @@ verify() {
   else
     printf '差异如下（< 源库   > 目标库）：\n'
     head -60 "$WORK/verify.diff"
+    case "${1:-inspect}" in
+      baseline) die "全量基线不一致" ;;
+      incremental)
+        local side
+        for side in src dst; do
+          awk '$1 == "分界" {exit} $1 ~ /^t_/ && $1 != "t_user" && $1 != "t_app_feedback"' \
+            "$WORK/verify-$side.txt" > "$WORK/verify-core-$side.txt"
+        done
+        diff -u "$WORK/verify-core-src.txt" "$WORK/verify-core-dst.txt" || die "出现非预期表差异"
+        [ "$(src -Nse "SELECT COUNT(*) FROM $DB.t_user WHERE id=200")" = 1 ] &&
+          [ "$(dst -Nse "SELECT COUNT(*) FROM $DB.t_user WHERE id=200")" = 0 ] ||
+          die "目标预置缺行的行为与预期不符"
+        ;;
+    esac
   fi
 }
 
@@ -159,13 +175,13 @@ scenario() {
 
   src -N -e "SHOW MASTER STATUS" | awk '{print $1, $2}' > "$WORK/pos2"
   read -r f p < "$WORK/pos2"
-  log "等待追平（目标端收到 $f:$p）"
+  log "等待追平（目标端收到 ${f}:${p}）"
   wait_catchup "$f" "$p"
 }
 
 recon() {
   log "对账（单列整数主键的 4 张表）"
-  local t rc
+  local t rc expected
   for t in cdc_regression.t_user cdc_regression.t_goods cdc_regression.t_order cdc_regression.t_appraisal; do
     "$RECON_BIN" --src-host 127.0.0.1 --src-port "$SPORT" --src-user cdc_reader \
       --src-password 'Reader@2026' --src-charset utf8mb4 \
@@ -174,6 +190,12 @@ recon() {
       --tables "$t" --pk id --chunk 20000 --quiet > "$WORK/recon-${t#cdc_regression.}.log" 2>&1
     rc=$?
     printf '  %-26s 退出码 %d  %s\n' "$t" "$rc" "$(tail -1 "$WORK/recon-${t#cdc_regression.}.log")"
+    expected=0
+    if [ "$t" = "$DB.t_user" ]; then
+      expected=1
+      grep -Eq '仅源端有 1 行：200$' "$WORK/recon-t_user.log" || die "用户表差异与预期不符"
+    fi
+    [ "$rc" -eq "$expected" ] || die "$t 的对账退出码为 $rc，预期 $expected"
   done
   cat <<'TIP'
 
@@ -184,13 +206,13 @@ TIP
 
 cleanup_quiet() {
   [ -f "$WORK/sync.pid" ] && kill "$(cat "$WORK/sync.pid")" 2>/dev/null
-  docker rm -f "$SRC" "$DST" >/dev/null 2>&1 || true
+  docker rm -fv "$SRC" "$DST" >/dev/null 2>&1 || true
 }
 
 down() {
   log "清理"
   [ -f "$WORK/sync.pid" ] && kill "$(cat "$WORK/sync.pid")" 2>/dev/null
-  docker rm -f "$SRC" "$DST" >/dev/null 2>&1 || true
+  docker rm -fv "$SRC" "$DST" >/dev/null 2>&1 || true
   rm -rf "$WORK"
   echo "已清理容器与 $WORK"
 }
@@ -207,9 +229,9 @@ case "${1:-all}" in
     # 基线：目标库来自全量 dump，此时还没有增量事件，_cdc_progress 尚无记录，
     # 不能等位点——直接核对行数与校验和。
     sleep 3
-    verify
+    verify baseline
     scenario
-    verify
+    verify incremental
     recon
     log "完成"
     [ "$KEEP" = "1" ] && echo "KEEP=1：容器与 $WORK 保留" || down

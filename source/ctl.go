@@ -44,11 +44,12 @@ func (s CtlState) String() string {
 // Ctl 运行时控制器的共享状态。暂停用 channel 做门闸：resume 关闭当前
 // channel 放行等待者，下一次 pause 换新 channel——不用轮询、无惊群。
 type Ctl struct {
-	mu       sync.Mutex
-	state    CtlState
-	gate     chan struct{} // 关闭表示放行；未关闭表示暂停中
-	pausedAt time.Time
-	reason   string
+	mu            sync.Mutex
+	state         CtlState
+	gate          chan struct{} // 关闭表示放行；未关闭表示暂停中
+	pausedAt      time.Time
+	pauseComplete bool
+	reason        string
 
 	// 改位点的请求。事件循环在顶部检查，有值就重建读取流。
 	setPos *SetPosReq
@@ -80,18 +81,44 @@ func (c *Ctl) State() (CtlState, string, time.Time) {
 	return c.state, c.reason, c.pausedAt
 }
 
-// WaitIfPaused 在事件循环顶部调用，暂停时阻塞、恢复后立即返回。暂停生效
-// 延迟是一批处理时间：已进入处理的事件会处理完，换来绝不出现半截事务。
+// WaitIfPaused waits for an active pause to end.
 func (c *Ctl) WaitIfPaused(stop <-chan struct{}) error {
 	c.mu.Lock()
 	gate := c.gate
 	c.mu.Unlock()
-
 	select {
 	case <-gate:
 		return nil
 	case <-stop:
 		return fmt.Errorf("暂停期间收到停止信号")
+	}
+}
+
+// waitIfPaused runs only at a transaction boundary. Flush before reporting
+// that writes have stopped, and ignore a stale drain after resume or a new pause.
+func (c *Ctl) waitIfPaused(stop <-chan struct{}, flush func() error) error {
+	for {
+		c.mu.Lock()
+		gate := c.gate
+		paused := c.state == StatePaused
+		c.mu.Unlock()
+		if !paused {
+			return nil
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		if c.state == StatePaused && c.gate == gate {
+			c.pauseComplete = true
+		}
+		c.mu.Unlock()
+
+		select {
+		case <-gate:
+		case <-stop:
+			return nil
+		}
 	}
 }
 
@@ -108,6 +135,7 @@ func (c *Ctl) Pause(reason string) error {
 	c.state = StatePaused
 	c.reason = reason
 	c.pausedAt = time.Now()
+	c.pauseComplete = false
 	c.gate = make(chan struct{}) // 未关闭 = 拦住
 	Log("已暂停：%s", reason)
 	return nil
@@ -124,6 +152,7 @@ func (c *Ctl) Resume() error {
 	c.state = StateRunning
 	c.reason = ""
 	c.pausedAt = time.Time{}
+	c.pauseComplete = false
 	Log("已恢复")
 	return nil
 }
@@ -166,15 +195,12 @@ func (c *Ctl) TakeSetPos() *SetPosReq {
 // MarkStopped 标记为停止中。
 func (c *Ctl) MarkStopped() {
 	c.mu.Lock()
-	c.state = StateStopped
-	gate := c.gate
-	c.mu.Unlock()
-	// 放行所有等待者，让事件循环能走到退出分支
-	select {
-	case <-gate:
-	default:
-		close(gate)
+	defer c.mu.Unlock()
+	if c.state == StatePaused {
+		close(c.gate)
 	}
+	c.state = StateStopped
+	c.pauseComplete = false
 }
 
 // --- HTTP 控制接口 ---
@@ -248,13 +274,16 @@ func writeCtl(w http.ResponseWriter, code int, v any) {
 }
 
 func (s *CtlServer) handleStatus(w http.ResponseWriter, r *http.Request) {
-	st, reason, pausedAt := s.ctl.State()
+	s.ctl.mu.Lock()
+	st, reason, pausedAt, pauseComplete := s.ctl.state, s.ctl.reason, s.ctl.pausedAt, s.ctl.pauseComplete
+	s.ctl.mu.Unlock()
 	out := map[string]any{
 		"ok":    true,
 		"state": st.String(),
 		"pid":   os.Getpid(),
 	}
 	if st == StatePaused {
+		out["pause_complete"] = pauseComplete
 		out["reason"] = reason
 		out["paused_at"] = pausedAt.Format("2006-01-02 15:04:05")
 		out["paused_seconds"] = int64(time.Since(pausedAt).Seconds())
@@ -274,7 +303,7 @@ func (s *CtlServer) handlePause(w http.ResponseWriter, r *http.Request) {
 		writeCtl(w, 409, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeCtl(w, 200, map[string]any{"ok": true, "state": "paused", "reason": reason})
+	writeCtl(w, 200, map[string]any{"ok": true, "state": "paused", "pause_complete": false, "reason": reason})
 }
 
 func (s *CtlServer) handleResume(w http.ResponseWriter, r *http.Request) {

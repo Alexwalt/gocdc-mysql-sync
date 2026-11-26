@@ -13,6 +13,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 
 	core "github.com/alexwalt/gocdc-mysql-sync/common"
@@ -34,6 +35,13 @@ type pendingStmt struct {
 	args   []any    // 原始参数
 }
 
+// canBatch 只合并使用单列主键的语句。修改主键的 UPDATE 必须逐条执行，
+// 否则前面的主键赋值会改变后续 CASE 匹配使用的值。
+func (p pendingStmt) canBatch() bool {
+	return (p.action == OpUpdate || p.action == OpCreate) && len(p.pk) == 1 &&
+		(p.action != OpUpdate || !slices.Contains(p.cols, p.pk[0]))
+}
+
 // execPending 执行一批待落库语句，把能合并的合并掉。
 // 返回各 action 的执行条数（按实际影响的行数计）。
 func (s *Applier) execPending(ctx context.Context, tx *sql.Tx,
@@ -47,8 +55,8 @@ func (s *Applier) execPending(ctx context.Context, tx *sql.Tx,
 	for i < len(pend) {
 		p := pend[i]
 
-		// DELETE / 不认识的类型：逐条执行，不合并
-		if p.action != OpUpdate && p.action != OpCreate {
+		// 保留不可合并语句的顺序和事务边界。
+		if !p.canBatch() {
 			if _, err := tx.ExecContext(ctx, p.sql, p.args...); err != nil {
 				return nil, s.classifyExecError(err, p.db, p.table, nil)
 			}
@@ -57,22 +65,11 @@ func (s *Applier) execPending(ctx context.Context, tx *sql.Tx,
 			continue
 		}
 
-		// 往后再看，收集同表、同 action、同列序的连续语句。
-		// 只有单列主键才允许合并：CASE WHEN 只能按一个主键列匹配，复合主键
-		// 会把同一第一个主键列的多行当成同一行，后一行的值覆盖前面的，且不报错。
-		if len(p.pk) != 1 {
-			j := i + 1
-			seg := dedupLastWins(pend[i:j], p.pk)
-			if err := s.execSegment(ctx, tx, seg, p.action, counts); err != nil {
-				return nil, err
-			}
-			i = j
-			continue
-		}
+		// 收集同表、同 action、同列序的可合并语句。
 		j := i + 1
 		for j < len(pend) {
 			q := pend[j]
-			if len(q.pk) != 1 || q.action != p.action || q.db != p.db || q.table != p.table {
+			if !q.canBatch() || q.action != p.action || q.db != p.db || q.table != p.table {
 				break
 			}
 			if !sameStrings(q.cols, p.cols) {
@@ -197,7 +194,7 @@ func (s *Applier) execSegment(ctx context.Context, tx *sql.Tx,
 //	WHERE id IN (?,?,...)
 //
 // 仅单列主键可合并：复合主键要 ROW(...) IN 与 (a,b)=(?,?) 写法，复杂度陡增而收益
-// 相同，调用方先判断（见 canBatchUpdate）。
+// 相同，调用方先判断（见 canBatch）。
 func buildBatchUpdate(first pendingStmt, chunk []pendingStmt) (string, []any) {
 	q := core.QuoteIdent
 

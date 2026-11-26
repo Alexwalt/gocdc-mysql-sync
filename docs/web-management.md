@@ -1,0 +1,224 @@
+---
+type: Note
+---
+
+# gocdc Web 管理与 Passport 接入
+
+新版前后端 Docker 部署、Web 任务操作和实测结果见 [gocdc 管理台改版验收](./platform-acceptance.md)。
+
+`cdc-web` 是独立管理进程。它读取管理员登记的 worker 清单，提供 Passport 登录、任务状态、暂停恢复和最近一次 `cdc-recon` 报告。一个 Web 进程可以访问同一网络命名空间内多个回环控制端口。Web 重启时用户重新登录，worker 继续运行。
+
+## Passport 应用
+
+| Passport 字段 | 示例 |
+| --- | --- |
+| 应用接入方式 | OIDC 统一登录 |
+| 应用地址 | `https://gocdc.example.internal/` |
+| 从工作台直接登录 | 启用 |
+| 登录入口 | `https://gocdc.example.internal/auth/oidc/login` |
+| 登录回调 | `https://gocdc.example.internal/auth/oidc/callback` |
+| 应用授权 | 授予需要进入管理台的用户或用户组 |
+
+后端使用 Passport 的 Issuer 做 Discovery，授权码采用 S256 PKCE，Token 兑换用 `client_secret_basic`，Scope 为 `openid profile`。每个环境登记独立 Client ID 和 Secret。正式环境通过 HTTPS 反向代理访问，`CDC_WEB_PUBLIC_ORIGIN` 填浏览器实际使用的 Origin，末尾不带斜线。登录跳转和 API 写操作都使用这个 Origin。HTTP 内网联调需要显式设置 `CDC_WEB_ALLOW_HTTP=1`。
+
+已获 Passport 应用授权的用户默认只读。将允许运维的 Passport `sub`（稳定用户 ID）填入 `CDC_WEB_OPERATORS`，逗号分隔。用户可在登录后通过 `GET /api/session` 查看自己的 subject。应用只建立有时限的本地会话，最长 10 分钟且受 ID Token 到期时间约束。退出清理本地会话。
+
+## 本机运行
+
+在源码目录执行以下命令，worker 沿用现有的部署配置。多个 worker 各用唯一的 `CDC_TASK_ID`、`CDC_SERVER_ID`、控制端口及各自的位点和 spool 目录。
+
+```bash
+mkdir -p bin
+go build -o bin/cdc-sync ./cmd/cdcsync
+go build -o bin/cdc-web ./cmd/cdcweb
+cp deploy/web-tasks.example.json deploy/web-tasks.json
+```
+
+编辑 `deploy/web-tasks.json`。ID、源目标和库表标签由管理员登记，实际同步范围由 worker 的 `CDC_SCHEMAS` 和 `CDC_TABLES` 生效。每条记录的 `control_url` 使用回环地址，`token_env` 引用后端环境变量，`report_path` 可选，填写对应任务的 cdc-recon JSON 文件。每条任务应使用自己的报告路径。可将从 dump 获取的初始位点填到 `snapshot` 用于展示。
+
+通过系统服务或权限受限的环境文件注入 `CDC_WEB_OIDC_CLIENT_SECRET` 及 worker 的控制令牌。其余配置如下。
+
+```bash
+export CDC_WEB_TASKS_FILE="$PWD/deploy/web-tasks.json"
+export CDC_WEB_PUBLIC_ORIGIN='https://gocdc.example.internal'
+export CDC_WEB_OIDC_ISSUER='https://passport.example.internal'
+export CDC_WEB_OIDC_CLIENT_ID='gocdc-client-id'
+export CDC_WEB_OPERATORS='passport-user-sub'
+./bin/cdc-web
+```
+
+默认监听 `127.0.0.1:9180`，外部入口由反向代理终止 TLS。直接在宿主机启动 worker 和 Web 时，两者共用宿主机回环网络。
+
+### 单 worker Docker Compose
+
+在 `deploy/` 下准备现有 `.env`、`web-tasks.json` 和报告目录。将 Web 的 `CDC_WEB_*` 配置、控制令牌补入受限的 `.env`。Web 和 `sync` 共用网络命名空间，控制端口 9102 继续监听容器内回环。管理端口通过 9180 映射到宿主机回环，反向代理指向这个地址。
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose.web.yaml --profile web config -q
+docker compose -f docker-compose.yaml -f docker-compose.web.yaml --profile web up -d --build
+```
+
+该命令会按 Compose 配置启动或重建测试 worker。已运行的同步任务应保留原位点和 spool 挂载，再按部署变更流程使用。多 worker 的回环拓扑使用上一节的本机方式。
+
+## 先用 MySQL 导入全量，再接增量
+
+可先用现有 MySQL 导出导入流程刷新指定表。下面是 MySQL 8.0.26+ 的 InnoDB 示例，导入空的预发测试库，预先建好同名库并确认目标表可创建。需要保留的已有预发数据应先核对后再另选刷新方式。
+
+```bash
+dump=$(mktemp "$PWD/app-db.XXXXXX")
+
+mysqldump --login-path=prod-export --single-transaction --quick \
+  --source-data=2 --set-gtid-purged=OFF --no-tablespaces \
+  --skip-add-drop-table --skip-triggers --hex-blob \
+  app_db t_user t_goods > "$dump"
+
+rg -m1 '^-- CHANGE (REPLICATION SOURCE|MASTER) TO ' "$dump"
+
+mysql --login-path=staging-import app_db < "$dump"
+```
+
+确认导出、导入两条命令均成功。导出期间避免对选定表执行 DDL，并在低峰执行。`--source-data=2` 需要相应权限，可能在开始时短暂拿全局读锁。已有快照需要接增量时，以该快照的实际位点为准，先检查源库日志仍保留。导入指定表的属主、约束依赖及 FLOAT 边界由两端抽样核对。  
+[MySQL mysqldump 说明](https://dev.mysql.com/doc/refman/8.0/en/mysqldump.html)
+
+首次启用新 worker 时，将导出文件中的文件和位置分别写入 `CDC_START_FILE`、`CDC_START_POS`，新任务使用独立状态目录并保持 `CDC_START_FORCE=0`。续传优先使用已落盘位点。临时只做全量刷新时，只执行导出导入。
+
+预发自行审批改表的任务，设置 `CDC_SKIP_DDL=1`，保持 `CDC_STRICT_COLUMNS=1`。源端 DDL 仍然用于刷新结构缓存和推进位点，目标结构通过 CloudDM 管理。生产发布有新字段的 DML 前，先让目标结构兼容。改名、删列或不兼容的类型变更需要单独安排同步窗口。DML-only 模式不会重放 `TRUNCATE`。
+
+## API 和测试
+
+| API | 访问 |
+| --- | --- |
+| `GET /api/session` | 当前身份和角色 |
+| `GET /api/tasks` | 登记的任务 |
+| `GET /api/tasks/{id}/status` | worker 状态、本地持久位点、待发送事务和写入量 |
+| `GET /api/tasks/{id}/report` | 已生成的对账摘要 |
+| `POST /api/tasks/{id}/pause` | 运维权限，同源请求 |
+| `POST /api/tasks/{id}/resume` | 运维权限，同源请求 |
+| `POST /api/settings/local-password` | 本地恢复管理员在用户列表操作列修改自己的密码 |
+| `DELETE /api/settings/accounts/{id}` | 管理员删除 Passport 用户授权；用户再次登录恢复为只读 |
+| `DELETE /api/settings/dingtalk/{id}` | 管理员删除钉钉发送记录 |
+| `POST /auth/logout` | 同源请求，注销当前会话 |
+
+收到暂停请求后，等状态显示「已暂停」再开始目标端操作。该状态表示 worker 已经过事务边界并完成待处理批次的提交。页面的持久位点来自 worker 本地 `progress.json`，用来核对下一次续传位置。查看源端是否有积压时，同时核对夜莺和目标端 `_cdc_progress`。Web 只读取已生成的报告。创建任务、修改位点、清空和重新全量由运维处理。单列整数主键可以直接用 `cdc-recon`，联合主键表按业务 SQL 另行对账。
+
+```bash
+go test ./...
+go test -race ./...
+go build -o bin/cdc-sync ./cmd/cdcsync
+go build -o bin/cdcctl ./cmd/cdcctl
+go build -o bin/cdc-recon ./cmd/cdcrecon
+bash test/regression/dml-only.sh
+bash test/regression/run.sh
+```
+
+本地 Passport 协议测试使用临时签名和模拟 IdP，覆盖跳转、签名、Issuer、Audience、nonce、状态重放、会话退出和角色。应用登记并配置真实 Passport 后，还需要验证从门户工作台直接进入，以及普通用户授权与停用的实际表现。
+
+## 管理台元数据存储
+
+管理台任务、数据源、用户授权、OIDC 配置、钉钉通知和对比报告支持 SQLite 与 MySQL。Compose 默认使用 SQLite；对比明细存入 `LONGTEXT` 文档字段，任务执行日志、快照和 worker 位点缓存继续保留在状态目录，避免把大文件放进数据库。
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `CDC_STORAGE_DRIVER` | `sqlite` | 只支持 `sqlite`、`mysql` |
+| `CDC_STORAGE_SQLITE_PATH` | `$CDC_RUNNER_STATE_DIR/gocdc.db` | SQLite 数据库路径，必须落在持久卷 |
+| `CDC_STORAGE_MYSQL_DSN` | 无 | MySQL 模式必填，例如 `gocdc:password@tcp(192.168.0.20:3306)/gocdc?parseTime=true` |
+
+切换到 MySQL 时设置：
+
+```dotenv
+CDC_STORAGE_DRIVER=mysql
+CDC_STORAGE_MYSQL_DSN=gocdc:strong-password@tcp(192.168.0.20:3306)/gocdc?parseTime=true
+```
+
+数据库账号只需要建表和读写 `platform_documents`。首次启动会读取旧版 JSON 状态并写入 SQLite/MySQL；迁移成功后旧文件或目录改名成 `*.imported`。`.106` 已迁移 16 个任务、2 个数据源、3 组对比记录和 3 份对比明细。
+
+## 192.168.0.106 试部署记录
+
+北京时间 2026-11-26，管理台和同步 worker 均由同一套 Docker Compose 运行。原 `gocdc-web.service` 和 `gocdc-web-test-worker.service` 均已停止并禁用。管理入口绑定 `192.168.0.106:19180`。两个容器使用宿主机网络，worker 控制接口继续监听 `127.0.0.1:19152`。
+
+| 服务 | 容器 | CPU / 内存上限 | 重启策略 |
+| --- | --- | --- | --- |
+| 管理台 | `gocdc-web-web-1` | 0.5 核 / 192 MiB | `unless-stopped` |
+| 同步 worker | `gocdc-web-worker-1` | 0.65 核 / 512 MiB | 手动启动 |
+
+- 源库 `192.168.0.101:3306`，目标 `192.168.0.105:3306`，两端 Percona Server 8.0.36-28。
+- 仅同步独立测试库 `gocdc_web_test.items`，目标元数据位于 `gocdc_web_test_meta`。源账号用于读取测试库和 binlog，目标账号写测试库及同步元数据。目标表结构由独立授权账号修改。
+- 实测从一致性快照 `mysql-bin.000034:2020` 开始。校验了已提交的 INSERT、UPDATE、DELETE 与回滚、暂停和恢复、预发先加同名列、目标跳过 DDL 且位点前进、停机写入和重启续传。重启从 `mysql-bin.000034:4790` 接续。验收末次持久位点为 `mysql-bin.000034:5232`，独立 `cdc-recon` 核对两端 4 行一致。
+- 容器迁移时，先停旧 worker，再复制位点和缓存目录。首次切换的位点校验脚本报错，旧进程从原位点恢复。修正脚本后，容器从 `mysql-bin.000034:5232` 接续并成功连接源库 binlog；控制接口显示运行中、待处理事务 0。容器内运行 `cdc-recon` 复核测试表，源端与目标端各 4 行，3 个校验分桶全部一致。
+- 部署时已复核 Passport Issuer 为 `http://192.168.0.200:8088`，并支持 S256。按本次安排，管理台先以待接入状态启动。页面可访问，任务 API 返回 503，真实 Passport 客户端登记及登录验收待办。
+
+| 内容 | 路径 |
+| --- | --- |
+| Docker Compose 文件 | `/opt/gocdc-web/compose/docker-compose.yaml` |
+| 管理台配置和任务清单 | `/etc/gocdc-web/web.env`、`/etc/gocdc-web/tasks.json` |
+| worker 配置和共享令牌文件 | `/etc/gocdc-web/worker.env`、`/etc/gocdc-web/shared.env` |
+| 验收报告及末次行校验 | `/var/lib/gocdc-web-reports/web-101-105.json`、`/root/gocdc-web-acceptance/evidence/` |
+| Docker worker 的持久位点及缓存 | 宿主机 `/var/lib/gocdc-web-worker/`，容器内 `/var/lib/gocdc-web-test-worker/` |
+
+### Docker 部署与日常操作
+
+将模板保存为上表中的 Compose 文件。镜像使用已安装的静态二进制和本机 CA 证书构建。沿用已有任务时，先停原 worker，再把完整状态目录复制到宿主机挂载路径，确认文件属主为 `65532:65532`、`progress.json` 内容与停机位点一致，并保留 `CDC_START_FORCE=0`。 [Docker Compose 模板](../deploy/docker-compose.web-standalone.yaml)
+
+```bash
+cd /opt/gocdc-web/compose
+install -d -m 0755 web-image worker-image
+install -m 0755 /opt/gocdc-web/bin/cdc-web web-image/cdc-web
+install -m 0644 /etc/ssl/certs/ca-certificates.crt web-image/ca-certificates.crt
+install -m 0755 /opt/gocdc-web/bin/cdc-sync /opt/gocdc-web/bin/cdc-recon worker-image/
+install -m 0644 /etc/ssl/certs/ca-certificates.crt worker-image/ca-certificates.crt
+install -m 0644 /usr/share/zoneinfo/Asia/Shanghai worker-image/Shanghai
+docker compose config -q
+docker compose up -d --build
+docker compose ps
+curl -fsS -o /dev/null -w '%{http_code}\n' http://192.168.0.106:19180/
+```
+
+首页预期返回 HTTP 200。等待 Passport 登记期间，`/api/session` 返回 HTTP 503。
+
+`docker compose up -d worker` 手动启动测试 worker，`docker compose stop worker` 停止 worker。`docker compose exec -T worker /app/cdc-recon -version` 可确认容器内对账工具可用。测试对账按需运行，管理台读取已生成的报告。
+
+### Passport 开通前使用本地超管
+
+`.106` 的 Web 容器在 Passport 待接入时额外监听宿主机的 `127.0.0.1:19181`，本地账号为 `admin`，可查看任务、对账结果，并暂停和恢复同步。首次部署生成独立的随机密码，保存在宿主机的 `/root/.gocdc-web-bootstrap-password`，权限为 `0600`。容器配置中的 `CDC_WEB_BOOTSTRAP_SHA256` 保存密码摘要。
+
+先把初始密码取到自己的密码管理器。
+
+```bash
+ssh root@192.168.0.106 'cat /root/.gocdc-web-bootstrap-password'
+```
+
+然后在本机建立隧道，保持终端运行。
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19181:127.0.0.1:19181 root@192.168.0.106
+```
+
+浏览器打开 [本地超管登录](http://127.0.0.1:19181/)，用 `admin` 和初始密码登录。启用 Passport 并重建 Web 容器后，本地超管监听和会话会关闭。
+
+### 为试部署启用 Passport 登录
+
+在 Passport 管理页为 gocdc 新建独立 OIDC 应用，按试部署地址精确登记以下三项。私网 HTTP 需受现有 Passport 应用 URL 策略允许。正式部署使用 HTTPS 域名并更新 Passport 登记。
+
+| 字段 | 试部署地址 |
+| --- | --- |
+| 应用地址 | `http://192.168.0.106:19180/` |
+| 工作台直接登录地址 | `http://192.168.0.106:19180/auth/oidc/login` |
+| 登录回调地址 | `http://192.168.0.106:19180/auth/oidc/callback` |
+
+将以下内容写入 `.106` 的 `/etc/gocdc-web/oidc.env`，权限设为 `0600`。Compose 在基础配置之后读取此文件。按 `KEY=value` 写入原始值。
+
+```dotenv
+CDC_WEB_PENDING_OIDC=0
+CDC_WEB_OIDC_CLIENT_ID=<gocdc client ID>
+CDC_WEB_OIDC_CLIENT_SECRET=<gocdc client secret>
+CDC_WEB_OPERATORS=<authorized Passport sub>
+```
+
+```bash
+cd /opt/gocdc-web/compose
+docker compose up -d --force-recreate web
+docker compose ps web
+curl -sS -o /dev/null -D - http://192.168.0.106:19180/auth/oidc/login
+```
+
+确认登录入口返回向 Passport 授权端点的跳转。使用已获应用授权的普通用户与运维用户各跑一遍，核对只读与暂停恢复权限。

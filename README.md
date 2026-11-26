@@ -84,12 +84,17 @@ make build          # 产物在 bin/
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `CDC_SCHEMAS` | 必填 | 库白名单，逗号分隔；源端过滤与目标端把关共用 |
+| `CDC_SKIP_DDL` | `0` | 设为 `1` 保留源端结构感知与位点推进，目标端跳过 DDL |
 | `CDC_TASK_ID` | `app` | 任务号，多个同步进程共用一个目标库时必须不同 |
 | `CDC_ISOLATION` | `READ COMMITTED` | 必须是 RC；启动时向目标库核实 |
 | `CDC_SPOOL_DIR` | `<CDC_OUT_DIR>/spool` | 本地事务缓存目录，生产建议挂卷 |
 | `CDC_MAX_OPEN_CONNS` | `32` | 目标库连接池，同时是落库并发度上限 |
 | `CDC_CTL_TOKEN` | 空 | 为空则控制接口不启动 |
 | `CDC_DRY_RUN` | `0` | 只走流程不落库，正式接数据前必须关掉 |
+
+## Web 管理台
+
+`cdc-web` 支持 Passport OIDC 跳转登录、已登记任务状态、暂停、恢复和对账报告。详见 [Web 管理与 Passport 接入](./docs/web-management.md)。
 
 ## 对账
 

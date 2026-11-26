@@ -242,6 +242,13 @@ func (s *Applier) ApplyBatch(ctx context.Context, taskID, batchID string, ops []
 						"DDL 未携带库名时同样会被拒绝）", ddlSchema)
 			}
 
+			// Keep the batch and progress on the normal transaction path. The
+			// source still parses the DDL and invalidates its schema cache.
+			if s.Cfg.SkipDDL {
+				InvalidateMeta()
+				continue
+			}
+
 			// MySQL 的 DDL 隐式提交当前事务：顺序必须是先提交已攒的数据、
 			// 再用独立连接执行 DDL；否则 DDL 失败时前面的变更也已提交、
 			// 回滚不回来。
@@ -693,6 +700,9 @@ func (s *Applier) ApplyMerged(ctx context.Context, taskID string, items []*TxnIt
 	maxParallel := s.Cfg.MaxOpenConns - 4
 	if maxParallel < 4 {
 		maxParallel = 4
+	}
+	if configured := s.Cfg.ApplyConcurrency; configured > 0 && configured < maxParallel {
+		maxParallel = configured
 	}
 	sem := make(chan struct{}, maxParallel)
 	var wg sync.WaitGroup

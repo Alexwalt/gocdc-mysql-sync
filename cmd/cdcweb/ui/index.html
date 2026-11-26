@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gocdc · 数据同步</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<section id="gate" class="gate">
+  <div class="gate-card">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><strong>gocdc</strong></div>
+    <h1>数据同步管理台</h1>
+    <div id="passport" hidden><a class="primary button" href="/auth/oidc/login">通过 Passport 登录</a></div>
+    <form id="local" hidden>
+      <label>管理员账号<input name="username" autocomplete="username" value="admin" required></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">登录</button>
+    </form>
+    <p id="gate-status" role="status">正在检查登录状态…</p>
+  </div>
+</section>
+<div id="shell" class="shell" hidden>
+  <aside class="sidebar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><strong>gocdc</strong></div>
+    <nav id="navigation" aria-label="管理台">
+      <button data-page="tasks" aria-current="page">复制任务</button>
+      <button data-page="sources">数据源</button>
+      <button data-page="compare">数据库对比</button>
+      <button data-page="oidc" id="oidc-nav" hidden>登录与权限</button>
+      <button data-page="notify" id="notify-nav" hidden>钉钉通知</button>
+    </nav>
+    <div class="side-foot"><span>同步管理台</span></div>
+  </aside>
+  <div class="work">
+    <header class="top"><span id="breadcrumb">同步管理 / 复制任务</span><div class="account"><span id="identity"></span><button id="logout" type="button" class="text-button">退出</button></div></header>
+    <main id="main">
+      <p id="notice" class="notice" role="status" hidden></p>
+      <div id="content"></div>
+    </main>
+  </div>
+</div>
+<dialog id="dialog">
+  <div class="dialog-head"><h2 id="dialog-title"></h2><button class="text-button" id="close-dialog" type="button" aria-label="关闭">✕</button></div>
+  <div id="dialog-content"></div>
+</dialog>
+</body>
+</html>

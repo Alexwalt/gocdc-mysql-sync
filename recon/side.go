@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -69,20 +70,25 @@ type BucketFP struct {
 
 // DbSide 直连 MySQL 的一侧。
 type DbSide struct {
-	label   string
-	db      *sql.DB
-	tzFixed bool
+	label      string
+	db         *sql.DB
+	tzFixed    bool
+	ctx        context.Context
+	queryDelay time.Duration
 }
 
 // NewDbSide 建连。必须把会话时区固定住：TIMESTAMP 读取受 time_zone 影响，
 // 两端不一致会差 8 小时、表现为整表假差异。连接池下 SET SESSION 不被新连接继承，
 // 所以时区要同时走 DSN 的 loc 参数（驱动侧解析）与 time_zone 参数（服务端渲染）。
-func NewDbSide(host string, port int, user, password, charset, label string) (*DbSide, error) {
+func NewDbSide(host string, port int, user, password, charset, label string, verifyTLS ...bool) (*DbSide, error) {
 	mc := mysql.NewConfig()
 	mc.User = user
 	mc.Passwd = password
 	mc.Net = "tcp"
-	mc.Addr = fmt.Sprintf("%s:%d", host, port)
+	if len(verifyTLS) > 0 && verifyTLS[0] {
+		mc.TLSConfig = "true"
+	}
+	mc.Addr = net.JoinHostPort(host, strconv.Itoa(port))
 	mc.ParseTime = false
 	mc.Loc = time.Local
 	mc.Params = map[string]string{
@@ -106,6 +112,36 @@ func NewDbSide(host string, port int, user, password, charset, label string) (*D
 	return &DbSide{label: label, db: db, tzFixed: true}, nil
 }
 
+// WithContext returns a request-scoped view of the same database connection pool.
+func (s *DbSide) WithContext(ctx context.Context, delay time.Duration) *DbSide {
+	copy := *s
+	copy.ctx = ctx
+	copy.queryDelay = delay
+	return &copy
+}
+
+func (s *DbSide) queryContext() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
+
+func (s *DbSide) waitForQuery() error {
+	if s.queryDelay <= 0 {
+		return nil
+	}
+	t := time.NewTimer(s.queryDelay)
+	defer t.Stop()
+	ctx := s.queryContext()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // Label 侧名。
 func (s *DbSide) Label() string { return s.label }
 
@@ -125,7 +161,7 @@ func (s *DbSide) ListTables(db string) ([]TableInfo, error) {
 		"WHERE TABLE_SCHEMA=? AND INDEX_NAME='PRIMARY' " +
 		"ORDER BY TABLE_NAME, SEQ_IN_INDEX"
 
-	rows, err := s.db.Query(q, db)
+	rows, err := s.db.QueryContext(s.queryContext(), q, db)
 	if err != nil {
 		return nil, fmt.Errorf("查主键信息失败：%w", err)
 	}
@@ -166,7 +202,7 @@ func (s *DbSide) ListTables(db string) ([]TableInfo, error) {
 	var out []TableInfo
 	for _, t := range names {
 		var dataType string
-		err := s.db.QueryRow(
+		err := s.db.QueryRowContext(s.queryContext(),
 			"SELECT DATA_TYPE FROM information_schema.COLUMNS "+
 				"WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME=?",
 			db, t, pkOf[t]).Scan(&dataType)
@@ -177,7 +213,7 @@ func (s *DbSide) ListTables(db string) ([]TableInfo, error) {
 			continue
 		}
 		var rowCount int64
-		_ = s.db.QueryRow(
+		_ = s.db.QueryRowContext(s.queryContext(),
 			"SELECT IFNULL(TABLE_ROWS,0) FROM information_schema.TABLES "+
 				"WHERE TABLE_SCHEMA=? AND TABLE_NAME=?", db, t).Scan(&rowCount)
 		out = append(out, TableInfo{
@@ -198,7 +234,7 @@ func isIntType(t string) bool {
 
 // TableMeta 取列清单与主键。列顺序按 ORDINAL_POSITION，两端必须一致。
 func (s *DbSide) TableMeta(db, table string) ([]core.Column, []string, error) {
-	ctx := context.Background()
+	ctx := s.queryContext()
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "+
 			"WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
@@ -242,7 +278,7 @@ func (s *DbSide) TableMeta(db, table string) ([]core.Column, []string, error) {
 // varchar(64)）而不是 DATA_TYPE——前者变了会让同一个值渲染出不同字符串，
 // 是假差异来源；后者只要类型名一致就行。
 func (s *DbSide) Schema(db, table string) ([]ColumnDef, error) {
-	rows, err := s.db.QueryContext(context.Background(),
+	rows, err := s.db.QueryContext(s.queryContext(),
 		"SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS "+
 			"WHERE TABLE_SCHEMA=? AND TABLE_NAME=? ORDER BY ORDINAL_POSITION",
 		db, table)
@@ -279,7 +315,7 @@ func (s *DbSide) MinMaxPK(db, table, pk string) (*int64, *int64, int64, error) {
 
 	var minV, maxV sql.NullInt64
 	var cnt int64
-	if err := s.db.QueryRowContext(context.Background(), sqlText).
+	if err := s.db.QueryRowContext(s.queryContext(), sqlText).
 		Scan(&minV, &maxV, &cnt); err != nil {
 		return nil, nil, 0, err
 	}
@@ -304,7 +340,7 @@ func (s *DbSide) Fingerprint(db, table, pk string, buckets []core.Bucket) ([]Buc
 	}
 	sqlText := core.BucketSQL(db, table, cols, pk, true)
 
-	ctx := context.Background()
+	ctx := s.queryContext()
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -313,6 +349,9 @@ func (s *DbSide) Fingerprint(db, table, pk string, buckets []core.Bucket) ([]Buc
 
 	out := make([]BucketFP, 0, len(buckets))
 	for _, b := range buckets {
+		if err := s.waitForQuery(); err != nil {
+			return nil, err
+		}
 		var n, h, sum sql.NullInt64
 		if err := conn.QueryRowContext(ctx, sqlText, b.Lo, b.Hi).
 			Scan(&n, &h, &sum); err != nil {
@@ -335,10 +374,13 @@ func (s *DbSide) Rows(db, table, pk string, lo, hi int64, limit int) (map[string
 	}
 	sqlText := core.RowSQL(db, table, cols, pk)
 
-	ctx := context.Background()
+	ctx := s.queryContext()
 	out := make(map[string]int64)
 	after := lo
 	for {
+		if err := s.waitForQuery(); err != nil {
+			return nil, err
+		}
 		rows, err := s.db.QueryContext(ctx, sqlText, lo, hi, after, limit)
 		if err != nil {
 			return nil, err
