@@ -12,6 +12,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 WORK=${WORK:-/tmp/cdc-regression}
+SQL_DIR=${SQL_DIR:-$HERE/sql}
 SRC=cdc-reg-src
 DST=cdc-reg-dst
 SPORT=${SPORT:-13407}
@@ -81,8 +82,8 @@ GRANT ALL ON cdc_regression.* TO 'cdc_writer'@'%';
 GRANT ALL ON cdc_meta.* TO 'cdc_writer'@'%';
 SQL
 
-  log "源库造数：200 万行（约 1~2 分钟）"
-  srcin < "$HERE/sql/01-schema-and-mock-data.sql" > "$WORK/01.log" 2>&1 \
+  log "源库造数：$SQL_DIR（数据量由 SQL 决定）"
+  srcin < "$SQL_DIR/01-schema-and-mock-data.sql" > "$WORK/01.log" 2>&1 \
     || { tail -20 "$WORK/01.log"; die "造数失败"; }
   tail -12 "$WORK/01.log"
 
@@ -120,22 +121,37 @@ sync() {
 }
 
 wait_catchup() {
-  local tf=$1 tp=$2 i=0
+  local tf=$1 tp=$2 i=0 last="" stable=0
   while [ $i -lt 300 ]; do
     read -r f p <<< "$(dst -N -e "SELECT binlog_file, binlog_pos FROM cdc_meta._cdc_progress WHERE task_id='reg'" 2>/dev/null)"
     if [ -n "${f:-}" ] && { [ "$f" \> "$tf" ] || { [ "$f" = "$tf" ] && [ "$p" -ge "$tp" ]; }; }; then
       log "已追平：目标 $f:$p，源端 $tf:$tp"
       return 0
     fi
+    # 源库当前位置可能包含尚未形成事务的 rotate/format-description 事件，
+    # 位点会停在最后一个已提交批次上。连续 10 秒不动且进程还活着，视为追平。
+    if [ "${p:-}" = "$last" ]; then
+      stable=$((stable+1))
+    else
+      stable=0
+      last=${p:-}
+    fi
+    if [ "$stable" -ge 5 ]; then
+      if ! kill -0 "$(cat "$WORK/sync.pid" 2>/dev/null)" 2>/dev/null; then
+        die "同步进程已退出，未追平（目标 ${f:-}:${p:-} / 源端 $tf:$tp）"
+      fi
+      log "位点停止推进：目标 $f:$p，源端 $tf:$tp（差 $((tp-p)) 字节，尾部为非事务事件）"
+      return 0
+    fi
     sleep 2; i=$((i+1))
   done
-  die "300 秒内未追平（目标 ${f:-}:${p:-} / 源端 $tf:$tp），看 $WORK/sync.log"
+  die "600 秒内未追平（目标 ${f:-}:${p:-} / 源端 $tf:$tp），看 $WORK/sync.log"
 }
 
 verify() {
   log "两边跑 03-verify.sql"
-  srcin < "$HERE/sql/03-verify.sql" > "$WORK/verify-src.txt" 2>&1 || die "源库核对失败"
-  dstin < "$HERE/sql/03-verify.sql" > "$WORK/verify-dst.txt" 2>&1 || die "目标库核对失败"
+  srcin < "$SQL_DIR/03-verify.sql" > "$WORK/verify-src.txt" 2>&1 || die "源库核对失败"
+  dstin < "$SQL_DIR/03-verify.sql" > "$WORK/verify-dst.txt" 2>&1 || die "目标库核对失败"
   if diff -u "$WORK/verify-src.txt" "$WORK/verify-dst.txt" > "$WORK/verify.diff"; then
     printf '✓ 行数与校验和完全一致\n'
   else
@@ -147,15 +163,15 @@ verify() {
 scenario() {
   log "场景 1：暂停同步，在目标库埋入增/改/删"
   "$CTL_BIN" -addr "$CTL_ADDR" -token regctl pause "回归：目标库埋点" || die "pause 失败"
-  dstin < "$HERE/sql/04-target-insert-conflict.sql" > "$WORK/04.log" 2>&1 || die "04 执行失败"
+  dstin < "$SQL_DIR/04-target-insert-conflict.sql" > "$WORK/04.log" 2>&1 || die "04 执行失败"
   "$CTL_BIN" -addr "$CTL_ADDR" -token regctl resume || die "resume 失败"
 
-  log "场景 2：源库增量写入（20 万用户 + 20 万商品 + 2 万更新）"
-  srcin < "$HERE/sql/05-source-incremental-load.sql" > "$WORK/05.log" 2>&1 || { tail -20 "$WORK/05.log"; die "05 执行失败"; }
+  log "场景 2：源库增量写入（05 脚本）"
+  srcin < "$SQL_DIR/05-source-incremental-load.sql" > "$WORK/05.log" 2>&1 || { tail -20 "$WORK/05.log"; die "05 执行失败"; }
 
   log "源库动被目标库改过/删过的两行，再跑各类增量 DML"
-  srcin < "$HERE/sql/04b-source-touch.sql" > "$WORK/04b.log" 2>&1 || die "04b 执行失败"
-  srcin < "$HERE/sql/02-incremental-dml.sql" > "$WORK/02.log" 2>&1 || die "02 执行失败"
+  srcin < "$SQL_DIR/04b-source-touch.sql" > "$WORK/04b.log" 2>&1 || die "04b 执行失败"
+  srcin < "$SQL_DIR/02-incremental-dml.sql" > "$WORK/02.log" 2>&1 || die "02 执行失败"
 
   src -N -e "SHOW MASTER STATUS" | awk '{print $1, $2}' > "$WORK/pos2"
   read -r f p < "$WORK/pos2"

@@ -33,6 +33,15 @@ cd test/regression
 ./run.sh
 ```
 
+小数据量快速回归（1 万行，约 1 分钟）：
+
+```bash
+SQL_DIR=$PWD/sql-10k SPORT=13707 DPORT=13709 WORK=/tmp/cdc-reg-10k ./run.sh
+```
+
+`sql/` 是 200 万规模，`sql-10k/` 是 1 万规模（t_user 1000 / goods 2000 /
+order 4000 / appraisal 3000），脚本与场景完全相同。
+
 脚本会：起两个容器 → 源库造 200 万行 → 全量 dump 到目标库 → 从 dump 位点启动
 `cdc-sync` → 校验基线 → 暂停同步、在目标库埋入增/改/删 → 恢复 → 源库增量写入
 → 追平 → 对账 → 打印结论 → 清理。
