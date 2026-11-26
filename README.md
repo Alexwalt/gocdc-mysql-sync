@@ -3,15 +3,51 @@
 把 MySQL 的 binlog 变更实时同步到另一个 MySQL 实例的 Go 程序。**一个进程直连源库与目标库**，
 外加一个独立的对账工具。不依赖消息队列、不经过中间服务，也不需要双方网络能互通以外的额外中间件。
 
-```
-              ┌──────────────────────── cdc-sync（单进程）────────────────────────┐
-              │                                                                    │
-  源库 MySQL ─┤ BinlogSyncer → 事务攒批 → 落库（幂等 + 位点） ├─ 目标库 MySQL       │
-              │     │                        │                                     │
-              │     └─ 本地事务缓存 ──────────┘   _cdc_applied / _cdc_progress / _cdc_ddl
-              └────────────────────────────────────────────────────────────────────┘
+## 数据流
 
-  cdc-recon：源库直连 + 目标库直连，按主键分桶比对，差异下钻到行
+```mermaid
+flowchart LR
+    SRC[("源库 MySQL<br/>binlog ROW")]
+    DST[("目标库 MySQL")]
+    META[("cdc_meta<br/>_cdc_applied / _cdc_progress / _cdc_ddl")]
+
+    subgraph SYNC["cdc-sync（单进程）"]
+        R["读取协程<br/>BinlogSyncer"]
+        SP[("本地缓存 spool<br/>每事务 fsync")]
+        C["落库消费者<br/>按位点顺序"]
+        R -->|"spool.Write + read.json"| SP
+        SP -->|"按 (file, pos) 消费"| C
+    end
+
+    SRC -->|binlog| R
+    C -->|"ApplyBatch / ApplyMerged"| DST
+    C --- META
+
+    RECON["cdc-recon"]
+    SRC -.->|直连比对| RECON
+    DST -.->|直连比对| RECON
+```
+
+读与落是解耦的：目标库失联时读取继续、只落盘不落库，位点语义分开记录。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant S as 源库
+    participant R as 读取协程
+    participant P as spool
+    participant C as 落库消费者
+    participant T as 目标库
+    S->>R: binlog 事务提交
+    R->>P: Write + fsync
+    R->>R: read.json 前进
+    R->>C: 通知
+    C->>P: 按 (file, pos) 读取
+    C->>T: 落库（_cdc_applied 幂等）
+    T-->>C: OK
+    C->>P: 删除已落库文件
+    C->>C: progress.json 前进
+    Note over C,T: 目标库不可用时停在队头退避；读取与落盘继续，缓存增长
 ```
 
 ## 特性
