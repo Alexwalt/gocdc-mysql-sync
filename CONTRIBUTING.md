@@ -66,6 +66,26 @@ go tool cover -func=/tmp/cov.out | sort -t% -k1 -n | head -20
 
 宿主机没有 Go 时用 `make test` / `make race`（Docker 内执行）。
 
+### 按改动分级跑回归
+
+| 级别 | 典型改动 | 必须通过 |
+|---|---|---|
+| 文档 | README、部署指南、注释 | Markdown 格式检查；不跑回归 |
+| 小改动 | 单包无行为重构、日志文案、测试代码 | `gofmt` + 单元测试 |
+| 次要改动 | SQL 生成/合并、列绑定、类型时区、过滤范围、重试分类、指标/ctl、配置解析 | 单元测试 + **10K 回归** |
+| 重大改动 | 读取/落库解耦、spool、位点、幂等、事务边界、DDL 顺序、bootstrap、并发模型、跨包接口 | **全套 CI（含 race）+ 10K 冒烟 + 2M 回归** |
+
+```bash
+# 10K
+cd test/regression
+SQL_DIR=$PWD/sql-10k SPORT=13707 DPORT=13709 WORK=/tmp/cdc-reg-10k ./run.sh
+
+# 2M（重大改动；失败时 KEEP=1 保留现场）
+./run.sh
+```
+
+拿不准分级时按高一级处理；2M 通过才算重大改动验收。代理侧同一规则见 [AGENTS.md](AGENTS.md)。
+
 ## 五、不要做的事
 
 | 不要 | 因为 |
