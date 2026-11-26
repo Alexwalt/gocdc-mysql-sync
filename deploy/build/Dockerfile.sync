@@ -11,7 +11,7 @@ FROM golang:1.25-alpine AS build
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 
-ARG VERSION=1.0.0
+ARG VERSION=1.1.0
 WORKDIR /src
 
 # 先只拷 go.mod/go.sum，让依赖层独立缓存

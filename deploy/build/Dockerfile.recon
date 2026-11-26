@@ -9,7 +9,7 @@ FROM golang:1.25-alpine AS build
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 
-ARG VERSION=1.0.0
+ARG VERSION=1.1.0
 WORKDIR /src
 
 COPY go.mod go.sum ./

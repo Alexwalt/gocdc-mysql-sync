@@ -15,7 +15,7 @@ import (
 	"github.com/alexwalt/gocdc-mysql-sync/recon"
 )
 
-var appVersion = "1.0.0"
+var appVersion = "1.1.0"
 
 // 全部命令行参数提到包级，供 runOnce 与定时模式共用。
 var (

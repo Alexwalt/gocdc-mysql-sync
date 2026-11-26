@@ -24,7 +24,7 @@ const AppName = "cdc-sync"
 // 只能改 var，镜像标签与代码内版本号须由同一构建参数生成（否则对不上）。
 //
 //	go build -ldflags "-X 'github.com/alexwalt/gocdc-mysql-sync/source.AppVersion=1.0.0'"
-var AppVersion = "1.0.0"
+var AppVersion = "1.1.0"
 
 // Config 读取侧配置。全部来自环境变量。
 type Config struct {

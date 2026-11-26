@@ -2,6 +2,24 @@
 
 按版本倒序。只记**行为变化**，不记重构与格式调整。
 
+## 1.1.0
+
+### 新增：一键全量初始化（bootstrap）
+
+- `CDC_BOOTSTRAP=1` 时，进程启动先做一致性快照：`FLUSH TABLES WITH READ LOCK` →
+  `SHOW MASTER STATUS` → `START TRANSACTION WITH CONSISTENT SNAPSHOT` → 解锁，与
+  `mysqldump --single-transaction --master-data=2` 的位点对齐方式一致。
+- 逻辑导出订阅范围内的基表（排除生成列），按 1000 行/4MB 分批参数化 `INSERT`
+  导入目标库，导入后逐表比对行数。
+- 快照位点写入 `progress.json` 后立即开始增量，不需要再填 `CDC_START_FILE/POS`。
+- 目标已有同名表默认拒绝；`CDC_BOOTSTRAP_FORCE=1` 才 `DROP` 重建。
+- 边界：源库账号需要 `RELOAD`；无主键表跳过；视图/触发器/存储过程不导出；
+  中断不续传，重跑需 `FORCE=1`。
+
+### 版本
+
+- `cdc-sync` / `cdc-recon` 版本号升至 `1.1.0`。
+
 ## 1.0.0
 
 首个开源版本。把原先「采集端 + 接收端 + 中间 HTTPS 服务」的两进程架构合并为

@@ -16,6 +16,8 @@
 
 ## 特性
 
+- **一键全量初始化**：`CDC_BOOTSTRAP=1` 时进程自己取一致性快照、逻辑导出/导入目标库，
+  位点落盘后直接开始增量；目标已有表默认拒绝，`CDC_BOOTSTRAP_FORCE=1` 才清空重建。
 - **事务边界同步**：按 binlog 事务整批落库，批内原子提交；崩溃重放靠 `_cdc_applied` 幂等。
 - **DDL 传播**：源库 `CREATE` / `ALTER` / `DROP` / `RENAME` / `TRUNCATE` 随位点顺序同步到目标库；
   DCL（`GRANT` / `CREATE USER`）不传播。范围外 DDL 不转发。
@@ -47,6 +49,10 @@ docker compose up -d --build
 docker compose --profile recon up -d --build
 ```
 
+首次部署、目标库为空时，可让进程自己完成全量初始化：在 `.env` 设
+`CDC_BOOTSTRAP=1`（目标已有同名表再加 `CDC_BOOTSTRAP_FORCE=1`）后 `up`，
+日志出现「初始化完成，增量起点」即进入增量；之后去掉 `CDC_BOOTSTRAP` 重启即可续读。
+
 指标与健康检查：`http://127.0.0.1:9101/metrics`、`/health`。
 
 ### 二进制
@@ -64,7 +70,8 @@ make build          # 产物在 bin/
 - 源库：MySQL 5.7+ / 8.0 / 兼容 MySQL 协议的云托管实例，开启 binlog（`ROW` 格式）。
   账号需要 `SELECT`、`REPLICATION CLIENT`、`REPLICATION SLAVE`，不需要写权限。
 - 目标库：MySQL 5.7+ / 8.0，账号需要对同步库与元数据库的读写权限。
-- **只做增量**：历史数据必须由 `mysqldump` 导入，并用快照位点启动增量。
+- **全量 + 增量**：可用内置初始化（`CDC_BOOTSTRAP=1`，源库需 `RELOAD` 权限）一键完成，
+  也可继续用 `mysqldump` 外部导入；增量从快照位点自动接上。
 - 无主键表不同步；对账只支持单列整数主键。
 
 完整步骤、权限 SQL、全量+增量衔接与故障排查见 [部署指南](部署指南-生产环境-1.0.0.md)。
@@ -86,6 +93,7 @@ make build          # 产物在 bin/
 | `CDC_SCHEMAS` | 必填 | 库白名单，逗号分隔；源端过滤与目标端把关共用 |
 | `CDC_TASK_ID` | `app` | 任务号，多个同步进程共用一个目标库时必须不同 |
 | `CDC_ISOLATION` | `READ COMMITTED` | 必须是 RC；启动时向目标库核实 |
+| `CDC_BOOTSTRAP` | `0` | 置 1 先全量初始化再增量；源库需 `RELOAD` |
 | `CDC_SPOOL_DIR` | `<CDC_OUT_DIR>/spool` | 本地事务缓存目录，生产建议挂卷 |
 | `CDC_MAX_OPEN_CONNS` | `32` | 目标库连接池，同时是落库并发度上限 |
 | `CDC_CTL_TOKEN` | 空 | 为空则控制接口不启动 |
@@ -151,7 +159,7 @@ make race         # go test -race（需要 cgo）
 
 ## 能力边界
 
-- 只做增量；全量靠外部导入。
+- 增量同步；全量可走内置 bootstrap（只导出订阅范围内的基表）或外部 dump。
 - 无主键表不同步；对账不支持复合/字符串主键。
 - DCL、VIEW/TRIGGER/PROCEDURE/FUNCTION/EVENT 不传播。
 - 从很早的位点重放会重放历史 DDL；外键相关 DDL 可能因顺序失败，重放前建议重建目标库。

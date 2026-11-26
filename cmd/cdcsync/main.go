@@ -19,6 +19,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 
 	"github.com/alexwalt/gocdc-mysql-sync/applier"
+	"github.com/alexwalt/gocdc-mysql-sync/bootstrap"
 	"github.com/alexwalt/gocdc-mysql-sync/source"
 )
 
@@ -33,6 +34,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "配置错误：%v\n", err)
 		os.Exit(1)
 	}
+
+	bcfg := bootstrap.LoadConfig()
 
 	source.Log("%s %s 启动 task=%s server_id=%d",
 		source.AppName, source.AppVersion, cfg.TaskID, cfg.ServerID)
@@ -91,12 +94,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	file, pos, err := resolveStart(cfg, progress)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
-	}
-	source.Log("最终起始位点 %s:%d", file, pos)
 
 	// 目标库：构造落库服务，建元数据表，核实隔离级别。任一步失败都不启动——
 	// 带着错误隔离级别跑会持续死锁，比起不来更难排查。
@@ -119,6 +116,38 @@ func main() {
 		fmt.Fprintf(os.Stderr, "启动中止：%v\n", err)
 		os.Exit(1)
 	}
+
+	var file string
+	var pos int64
+	if bcfg.Enabled {
+		if err := prepareBootstrap(cfg, acfg, bcfg, progress); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		source.Log("开始全量初始化（FORCE=%v VERIFY=%v 批 %d 行/%d 字节）",
+			bcfg.Force, bcfg.Verify, bcfg.BatchRows, bcfg.BatchBytes)
+		file, pos, err = bootstrap.Run(ctx, srcDB, ap.DB,
+			cfg.Schemas, cfg.Tables, acfg.MetaDB, bcfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "初始化失败：%v\n", err)
+			os.Exit(1)
+		}
+		// 必须先落盘再开增量：否则进程在首批落库前崩溃，重启会从源库当前位置
+		// 重新开始，漏掉初始化期间产生的变更。
+		if err := progress.Save(file, pos, "bootstrap"); err != nil {
+			fmt.Fprintf(os.Stderr, "初始化位点落盘失败：%v\n", err)
+			os.Exit(1)
+		}
+		source.Log("初始化完成，增量起点 %s:%d", file, pos)
+	} else {
+		file, pos, err = resolveStart(cfg, progress)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+	}
+	source.Log("最终起始位点 %s:%d", file, pos)
+
 	ap.StartProgressWorker(ctx)
 	go applier.GCLoop(ctx, ap, acfg.GCInterval)
 
@@ -197,6 +226,36 @@ func main() {
 		`"applied":%d,"duplicate":%d,"applied_rows":%d,"last_pos":%q,"exit_reason":%q}`,
 		s.Rows, s.Batches, s.DDL, s.LargeTxn,
 		a.Applied, a.Duplicate, a.Rows, s.LastPos, s.ExitReason)
+}
+
+// prepareBootstrap 初始化前置条件：有订阅范围、不是同一个实例、没有已存在的位点
+// （除非显式 FORCE 重做）。
+func prepareBootstrap(cfg *source.Config, acfg *applier.Config, bcfg *bootstrap.Config,
+	progress *source.Progress) error {
+
+	if len(cfg.Schemas) == 0 {
+		return fmt.Errorf("CDC_BOOTSTRAP=1 时必须配置 CDC_SCHEMAS，拒绝导出全部库")
+	}
+	if cfg.SRCHost == acfg.DSTHost && cfg.SRCPort == acfg.DSTPort {
+		return fmt.Errorf("源库与目标库是同一个实例（%s:%d），拒绝自我初始化",
+			cfg.SRCHost, cfg.SRCPort)
+	}
+	if cfg.StartFile != "" {
+		source.LogWarn("CDC_BOOTSTRAP=1 时忽略 CDC_START_FILE/POS，以快照位点为准")
+	}
+	pd, err := progress.Load()
+	if err != nil {
+		if !bcfg.Force {
+			return fmt.Errorf("位点文件损坏且未设 CDC_BOOTSTRAP_FORCE=1：%w", err)
+		}
+		source.LogWarn("位点文件损坏，FORCE=1 将继续初始化并覆盖：%v", err)
+		return nil
+	}
+	if pd != nil && pd.BinlogFile != "" && !bcfg.Force {
+		return fmt.Errorf("已存在位点 %s:%d，说明初始化过。正常启动请去掉 CDC_BOOTSTRAP；"+
+			"确需清空重做请设 CDC_BOOTSTRAP_FORCE=1", pd.BinlogFile, pd.BinlogPos)
+	}
+	return nil
 }
 
 // resolveStart 决定从哪个位点开始读。

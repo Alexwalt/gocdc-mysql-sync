@@ -18,8 +18,8 @@ services:
       context: ..
       dockerfile: deploy/build/Dockerfile.sync
       args:
-        VERSION: "${CDC_VERSION:-1.0.0}"
-    image: gocdc-mysql-sync:${CDC_VERSION:-1.0.0}
+        VERSION: "${CDC_VERSION:-1.1.0}"
+    image: gocdc-mysql-sync:${CDC_VERSION:-1.1.0}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -45,8 +45,8 @@ services:
       context: ..
       dockerfile: deploy/build/Dockerfile.recon
       args:
-        VERSION: "${CDC_VERSION:-1.0.0}"
-    image: gocdc-mysql-sync-recon:${CDC_VERSION:-1.0.0}
+        VERSION: "${CDC_VERSION:-1.1.0}"
+    image: gocdc-mysql-sync-recon:${CDC_VERSION:-1.1.0}
     restart: unless-stopped
     env_file: .env
     environment:

@@ -24,7 +24,7 @@ const AppName = "cdc-sync"
 // 必须是 var 不是 const：Dockerfile 用 -ldflags -X 注入
 // （`-X 'github.com/alexwalt/gocdc-mysql-sync/applier.AppVersion=x'`），
 // -X 只能改字符串 var；这样镜像标签与版本号同源，否则对不上且二进制无法自证版本。
-var AppVersion = "1.0.0"
+var AppVersion = "1.1.0"
 
 // ------------------------------ 配置 ------------------------------
 

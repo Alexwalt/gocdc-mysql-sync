@@ -74,7 +74,7 @@ jobs:
       - name: build cdc-${{ matrix.name }}
         run: |
           docker build \
-            --build-arg VERSION=1.0.0 \
+            --build-arg VERSION=1.1.0 \
             -f ${{ matrix.dockerfile }} \
             -t cdc-${{ matrix.name }}:ci .
       # 构建后跑 -version 自证版本注入成功（Dockerfile 里有构建期断言）
@@ -82,4 +82,4 @@ jobs:
         run: |
           got=$(docker run --rm --entrypoint "${{ matrix.verify }}" cdc-${{ matrix.name }}:ci -version)
           echo "镜像内版本：$got"
-          test "$got" = "1.0.0"
+          test "$got" = "1.1.0"
