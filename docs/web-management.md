@@ -93,17 +93,6 @@ export CDC_WEB_OPERATORS='passport-user-sub'
 
 默认监听 `127.0.0.1:9180`，外部入口由反向代理终止 TLS。直接在宿主机启动 worker 和 Web 时，两者共用宿主机回环网络。
 
-### 单 worker Docker Compose
-
-在 `deploy/` 下准备现有 `.env`、`web-tasks.json` 和报告目录。将 Web 的 `CDC_WEB_*` 配置、控制令牌补入受限的 `.env`。Web 和 `sync` 共用网络命名空间，控制端口 9102 继续监听容器内回环。管理端口通过 9180 映射到宿主机回环，反向代理指向这个地址。
-
-```bash
-docker compose -f docker-compose.yaml -f docker-compose.web.yaml --profile web config -q
-docker compose -f docker-compose.yaml -f docker-compose.web.yaml --profile web up -d --build
-```
-
-该命令会按 Compose 配置启动或重建测试 worker。已运行的同步任务应保留原位点和 spool 挂载，再按部署变更流程使用。多 worker 的回环拓扑使用上一节的本机方式。
-
 ## 先用 MySQL 导入全量，再接增量
 
 可先用现有 MySQL 导出导入流程刷新指定表。下面是 MySQL 8.0.26+ 的 InnoDB 示例，导入空的预发测试库，预先建好同名库并确认目标表可创建。需要保留的已有预发数据应先核对后再另选刷新方式。
