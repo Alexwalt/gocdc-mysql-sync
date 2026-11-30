@@ -735,7 +735,10 @@ function comparisonVisual(run,rows) {
     bar.setAttribute("role","img");
     bar.setAttribute("aria-label",`一致 ${s.equal} 张，不一致 ${s.different} 张，核对失败 ${s.errors} 张`);
     for(const [count,tone] of [[s.equal,"good"],[s.different,"warn"],[s.errors,"error"]]){
-      if(count)bar.append(el("span",undefined,"bar-segment "+tone)).style.width=(count/total*100)+"%";
+      if(!count)continue;
+      const segment=el("span",undefined,"bar-segment "+tone);
+      segment.style.width=(count/total*100)+"%";
+      bar.append(segment);
     }
     const legend=el("div",undefined,"comparison-legend");
     for(const [label,count,tone] of [["一致",s.equal,"good"],["不一致",s.different,"warn"],["核对失败",s.errors,"error"]]){

@@ -14,13 +14,41 @@ data/
 # 证书与私钥
 certs/
 *.crt
+*.cer
+*.der
 *.key
 *.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.kdbx
 
 # 运行时数据
 spool/
 progress.json
 *.jsonl
+*.log
+*.pid
+*.sock
+
+# 数据库与导出产物
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+*.bak
+*.backup
+
+# 本机凭据与包管理配置
+.netrc
+.npmrc
+.pypirc
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
 
 # 编辑器与系统
 .vscode/

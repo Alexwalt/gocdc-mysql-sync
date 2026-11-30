@@ -11,7 +11,7 @@ ROOT     := $(shell pwd)
 GOMODCACHE_VOL ?= gocdc-modcache
 CACHE_MOUNT := -v $(GOMODCACHE_VOL):/go/pkg/mod
 
-.PHONY: all build tidy test race vet fmt clean help
+.PHONY: all build tidy test race vet fmt clean check-secrets hook help
 
 all: build
 
@@ -66,6 +66,14 @@ fmt:
 ## clean: 清掉编译产物
 clean:
 	rm -rf bin
+
+## check-secrets: 扫描全部已跟踪文件中的密码、令牌和私钥
+check-secrets:
+	./scripts/check-secrets.sh --all
+
+## hook: 安装本地提交前检查
+hook:
+	git config core.hooksPath .githooks
 
 ## help: 列出可用目标
 help:

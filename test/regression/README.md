@@ -83,3 +83,16 @@ before-image 合并策略，不在当前能力范围内。
 ```
 
 容器与 `/tmp/cdc-regression` 会被删除；binlog 随容器一起消失。
+
+## Web 浮点全量快照
+
+为临时隔离的 MySQL 8.0.30 或更新的 8.0 实例开启 Binlog，通过环境变量
+`CDC_TEST_SNAPSHOT_MYSQL_DSN` 提供可建库、取 Binlog 位点及获取全局读锁的测试连接。
+测试会创建并清理两个随机命名的 schema。
+
+```bash
+go test -count=1 -v ./cmd/cdcweb -run '^Test(MySQLPreciseSnapshotRoundTrip|FloatSnapshotLiteral)$'
+```
+
+回归覆盖三条已发现丢精度的 FLOAT 数据、混合列类型、不可见主键和生成列，
+并在快照开启后写入两张源表，断言两张目标表仍得到同一 Binlog 位点的快照。

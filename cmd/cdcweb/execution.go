@@ -110,15 +110,8 @@ func (c mysqlConnector) replicate(ctx context.Context, m *jobRunner, job managed
 			return err
 		}
 		defer os.Remove(path)
-		args := []string{"--single-transaction", "--quick", "--skip-lock-tables", "--skip-add-drop-table", "--skip-triggers", "--no-tablespaces", "--set-gtid-purged=OFF", "--hex-blob"}
-		if job.Mode == "full-incremental" {
-			args = append(args, "--source-data=2")
-		}
-		args = append(append(args, job.Schema), job.Tables...)
-		dump := mysqlCommand(ctx, "mysqldump", p.Source, args...)
-		dump.Stdout = &pacedWriter{ctx: ctx, target: f, liveRate: &m.activeReadRate, remaining: byteLimit, meter: &m.transferBytes}
-		dump.Stderr = log
-		err = dump.Run()
+		out := &pacedWriter{ctx: ctx, target: f, liveRate: &m.activeReadRate, remaining: byteLimit, meter: &m.transferBytes}
+		err = exportMySQLSnapshot(ctx, p.Source, job.jobSpec, out, log)
 		closeErr := f.Close()
 		if err != nil {
 			return fmt.Errorf("导出失败，请查看执行日志: %w", err)
@@ -255,6 +248,28 @@ func (c mysqlConnector) replicate(ctx context.Context, m *jobRunner, job managed
 		}
 	}
 	return err
+}
+
+func exportMySQLSnapshot(ctx context.Context, source endpoint, job jobSpec, out, log io.Writer) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	precise, err := needsPreciseSnapshot(checkCtx, source, job)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("检查源端浮点列: %w", err)
+	}
+	if precise {
+		fmt.Fprintln(log, "快照包含浮点列，使用二进制协议保留原值")
+		return writePreciseSnapshot(ctx, source, job, out)
+	}
+	args := []string{"--single-transaction", "--quick", "--skip-lock-tables", "--skip-add-drop-table", "--skip-triggers", "--no-tablespaces", "--set-gtid-purged=OFF", "--hex-blob"}
+	if job.Mode == "full-incremental" {
+		args = append(args, "--source-data=2")
+	}
+	args = append(append(args, job.Schema), job.Tables...)
+	dump := mysqlCommand(ctx, "mysqldump", source, args...)
+	dump.Stdout = out
+	dump.Stderr = log
+	return dump.Run()
 }
 
 func mysqlCommand(ctx context.Context, name string, e endpoint, args ...string) *exec.Cmd {

@@ -4,7 +4,7 @@
 deploy/
 ├── docker-compose.yaml      同步服务 + 可选的对账服务
 ├── docker-compose.platform.yaml 当前 Web 管理台（前端 + 后端）
-├── docker-compose.web-standalone.yaml `.106` 旧版 worker 兼容部署
+├── docker-compose.web-standalone.yaml 第一代管理台 + 独立 worker 模板（兼容保留）
 ├── .env.example             全部配置项（复制成 .env）
 ├── web-tasks.example.json   旧版外部 worker 任务登记模板
 ├── build/
@@ -19,8 +19,9 @@ deploy/
 `platform-image/cdc-web`、`platform-image/cdc-sync`，以及 `/etc/gocdc-web` 和
 `/var/lib/gocdc-platform` 下的受控配置与状态目录。`.106` 当前使用这套部署。
 
-`docker-compose.web-standalone.yaml` 是 `.106` 上仍在运行的旧版 worker 兼容
-模板；等外部 worker 迁入平台任务后再删除。
+`docker-compose.web-standalone.yaml` 是第一代部署模板（管理台 + 独立 worker），仅作兼容
+保留。`.106` 上原来运行的这套旧版 worker 已于 2026-11-27 删除，`tasks.json` 改为 `[]`；
+该机现在只运行 `docker-compose.platform.yaml` 这一套。
 
 同步进程是**单进程**：同时连接源库（只读）与目标库（读写）。两台库可以同机、同机房或跨网段，
 只要同步进程所在机器能同时访问两端。对账进程独立，两端都直连。
