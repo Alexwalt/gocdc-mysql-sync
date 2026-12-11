@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLocalAdminLogin(t *testing.T) {
@@ -51,12 +52,20 @@ func TestLocalAdminLogin(t *testing.T) {
 		login(newServer(&authService{}, nil), auth.origin, password).Code != 404 {
 		t.Fatal("login accepted on a different origin, with the wrong password, or on the public listener")
 	}
+	beforeLogin := time.Now()
 	response := login(handler, auth.origin, password)
 	cookies := response.Result().Cookies()
 	if response.Code != 204 || len(cookies) != 1 || !cookies[0].HttpOnly {
 		t.Fatalf("login failed or unsafe cookie: %d", response.Code)
 	}
 	cookie := cookies[0]
+	if cookie.MaxAge != 8*60*60 || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("unexpected session cookie lifetime or SameSite: %d, %v", cookie.MaxAge, cookie.SameSite)
+	}
+	expiry := auth.sessions[cookie.Value].expires
+	if expiry.Before(beforeLogin.Add(8*time.Hour)) || expiry.After(time.Now().Add(8*time.Hour)) {
+		t.Fatal("server-side session does not expire eight hours after login")
+	}
 	status := serve(handler, "GET", "/api/session", "", cookie)
 	var user session
 	if status.Code != 200 || json.Unmarshal(status.Body.Bytes(), &user) != nil || !user.Operator || user.Subject != "local:admin" {

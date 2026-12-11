@@ -19,7 +19,7 @@ const (
 	flowCookie    = "cdc_web_login"
 	sessionCookie = "cdc_web_session"
 	loginTTL      = 5 * time.Minute
-	sessionTTL    = 10 * time.Minute
+	sessionTTL    = 8 * time.Hour
 )
 
 type loginFlow struct {

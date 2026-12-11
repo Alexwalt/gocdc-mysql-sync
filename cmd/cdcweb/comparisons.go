@@ -62,14 +62,18 @@ func (m *jobRunner) loadComparisons() error {
 					return err
 				}
 				if !found {
-					rows, err := m.readLegacyComparisonRows(dir, id)
+					stored, err = m.readLegacyComparisonRows(dir, id)
 					if err == nil {
-						if err = m.store.put("comparison-rows", id, rows); err != nil {
+						if err = m.store.put("comparison-rows", id, stored); err != nil {
 							return err
 						}
 					} else if !errors.Is(err, os.ErrNotExist) {
 						return err
 					}
+				}
+				if run.Kind == "schema" && len(stored) != 0 {
+					normalizeSchemaComparisons(stored)
+					run.Summary = summarizeComparison(run.Kind, stored)
 				}
 			}
 			m.comparisons[id] = run
@@ -213,6 +217,9 @@ func (m *jobRunner) runComparison(run comparisonRun, pair connectionPair, spec j
 	if err == nil {
 		err = ctx.Err()
 	}
+	if err == nil && run.Kind == "schema" {
+		normalizeSchemaComparisons(rows)
+	}
 	if err == nil {
 		err = m.saveComparisonRows(run.ID, rows)
 	}
@@ -267,9 +274,17 @@ func (m *jobRunner) comparisonDetail(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "无法读取对比报告")
 			return
 		}
+		if run.Kind == "schema" {
+			normalizeSchemaComparisons(rows)
+			resp.Summary = summarizeComparison(run.Kind, rows)
+		}
 		for i := range rows {
-			if !rows[i].Equal && !rows[i].Error && rows[i].Source != "" && rows[i].Target != "" {
-				rows[i].Reasons = comparisonReasons(run.Kind, rows[i], 12)
+			row := &rows[i]
+			if !row.Equal && (row.TargetMissing || (!row.Error && row.Source != "" && row.Target != "")) {
+				row.Reasons = comparisonReasons(run.Kind, *row, 12)
+			}
+			if run.Kind == "schema" && !row.Equal {
+				row.Change = suggestSchemaChange(run.Schema, *row)
 			}
 		}
 		resp.Rows = rows

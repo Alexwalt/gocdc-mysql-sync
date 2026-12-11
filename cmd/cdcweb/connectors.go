@@ -43,14 +43,16 @@ type catalogTable struct {
 }
 
 type comparisonRow struct {
-	Error    bool            `json:"error,omitempty"`
-	Reasons  []string        `json:"reasons,omitempty"`
-	Table    string          `json:"table"`
-	Source   string          `json:"source"`
-	Target   string          `json:"target"`
-	Equal    bool            `json:"equal"`
-	Note     string          `json:"note,omitempty"`
-	RowDiffs []recon.RowDiff `json:"row_diffs,omitempty"`
+	Error         bool                  `json:"error,omitempty"`
+	Reasons       []string              `json:"reasons,omitempty"`
+	Table         string                `json:"table"`
+	Source        string                `json:"source"`
+	Target        string                `json:"target"`
+	Equal         bool                  `json:"equal"`
+	Note          string                `json:"note,omitempty"`
+	TargetMissing bool                  `json:"target_missing,omitempty"`
+	Change        *schemaChangeProposal `json:"schema_change,omitempty"`
+	RowDiffs      []recon.RowDiff       `json:"row_diffs,omitempty"`
 }
 
 func randomJobID() (string, error) {

@@ -7,7 +7,7 @@ const modes = {full:"仅全量",incremental:"仅增量","full-incremental":"全�
 const labels = {draft:"待启动",starting:"启动中",running:"运行中",paused:"已暂停",review:"待结构审批",stopping:"停止中",stopped:"已停止",failed:"执行失败",interrupted:"已中断",completed:"已完成",archived:"已归档",offline:"连接异常"};
 const phases = {pending:"待运行",exporting:"全量导出",importing:"全量导入",swapping:"原子换表","snapshot-ready":"快照完成",incremental:"增量复制",schema:"结构审批","schema-approved":"结构已确认",done:"已完成"};
 const pages = {tasks:"复制任务",sources:"数据源",compare:"数据库对比",oidc:"登录与权限",notify:"钉钉通知"};
-let user, page = "tasks", jobs = [], sources = [], legacy = [], detailID = "", comparisonID = "";
+let user, page = "tasks", jobs = [], sources = [], legacy = [], detailID = "", detailView = "overview", comparisonID = "";
 const html = (target, trustedMarkup) => { target.innerHTML = trustedMarkup; };
 const el = (tag,text,cls) => {
   const node = document.createElement(tag);
@@ -44,7 +44,8 @@ function section(title, hint, action) {
   area.replaceChildren();
   const head = el("header",undefined,"heading");
   const words = el("div");
-  words.append(el("h1",title),el("p",hint,"muted"));
+  words.append(el("h1",title));
+  if (hint) words.append(el("p",hint,"muted"));
   head.append(words);
   if (action) head.append(action);
   area.append(head);
@@ -55,7 +56,11 @@ function table(headers) {
   const wrap = el("div",undefined,"table-wrap");
   const t = el("table");
   const head = t.createTHead().insertRow();
-  for (const text of headers) head.append(el("th",text));
+  for (const text of headers) {
+    const header = el("th",text);
+    header.scope = "col";
+    head.append(header);
+  }
   const body = t.createTBody();
   wrap.append(t);
   panel.append(wrap);
@@ -65,6 +70,7 @@ function cell(row, value, sub) {
   const td = row.insertCell();
   td.append(value instanceof Node ? value : document.createTextNode(value ?? "—"));
   if (sub) td.append(el("small",sub,"muted"));
+  return td;
 }
 
 async function deleteComparison(run) {
@@ -78,6 +84,24 @@ function badge(state) {
   const node = el("span",labels[state] || state || "状态未知","badge");
   node.dataset.state = state;
   return node;
+}
+function taskRoute(source, target, compact = false) {
+  const route = el("div",undefined,compact ? "task-route compact-route" : "task-route");
+  const from = el("div",undefined,"route-endpoint");
+  const to = el("div",undefined,"route-endpoint");
+  const arrow = el("span","→","route-arrow");
+  arrow.setAttribute("aria-hidden","true");
+  if (!compact) {
+    from.append(el("small","源端"));
+    to.append(el("small","目标端"));
+  }
+  from.append(el("span",source || "—"));
+  to.append(el("span",target || "—"));
+  route.append(from,arrow,to);
+  return route;
+}
+function taskPhase(job) {
+  return job.phase ? phases[job.phase] || job.phase : job.mode === "existing" ? phases.incremental : "—";
 }
 function openDialog(title, markup, size) {
   by("dialog-title").textContent = title;
@@ -117,48 +141,68 @@ async function loadJobs() {
   }));
 }
 async function renderTasks() {
-  const area=section("复制任务","管理 MySQL 全量与增量同步，检查执行进度和待处理的结构差异。",
-    user.operator ? button("＋ 新建复制任务",() => wizard(),"primary") : undefined);
+  const area=section("复制任务","",user.operator ? button("新建复制任务",() => wizard(),"primary") : undefined);
   await loadJobs();
   if (page !== "tasks" || detailID) return;
   const rows=[...jobs,...legacy];
-  const live=rows.filter(j=>j.state!=="archived");
-  const metrics=el("div",undefined,"metrics");
-  for (const [title,value,cls] of [["任务总数",live.length],["运行中",rows.filter(j=>j.state==="running").length],["待结构审批",rows.filter(j=>j.state==="review").length,"attention"],["执行失败",rows.filter(j=>j.state==="failed").length]]) {
-    const item=el("div",undefined,"metric "+(cls||""));
-    item.append(el("span",title),el("strong",String(value)));metrics.append(item);
-  }
-  area.append(metrics);
-  const {panel,body}=table(["任务","源端 → 目标端","复制类型","任务状态","当前阶段",...(user.operator?["操作"]:[])]);
-  const tools=el("div",undefined,"toolbar");
-  html(tools,'<div class="filters"><input aria-label="搜索任务" placeholder="搜索名称、库表或地址"><select aria-label="任务状态"><option value="">所有状态</option><option value="running">运行中</option><option value="review">待结构审批</option><option value="failed">执行失败</option><option value="draft">待启动</option><option value="archived">已归档</option></select></div>');
+  const {panel,body}=table(["任务","源端 → 目标端","复制类型","状态与阶段",...(user.operator?["操作"]:[])]);
+  panel.classList.add("task-list");
+  const scrollRegion=q(panel,".table-wrap");
+  scrollRegion.tabIndex=0;
+  scrollRegion.setAttribute("role","region");
+  scrollRegion.setAttribute("aria-label","复制任务列表");
+  q(panel,"table").setAttribute("role","table");
+  for (const group of all(panel,"thead,tbody")) group.setAttribute("role","rowgroup");
+  q(panel,"thead tr").setAttribute("role","row");
+  for (const header of all(panel,"th")) header.setAttribute("role","columnheader");
+  const tools=el("div",undefined,"toolbar task-toolbar");
+  html(tools,'<div class="filters"><input type="search" aria-label="搜索任务" placeholder="搜索名称、库表或地址"><select aria-label="任务状态"></select></div>');
   const search=q(tools,"input"), state=q(tools,"select");
+  state.append(new Option("全部未归档",""));
+  for (const [value,title] of Object.entries(labels)) state.append(new Option(title,value));
+  const metrics=el("div",undefined,"metrics task-filters");
+  metrics.setAttribute("role","group");
+  metrics.setAttribute("aria-label","按任务状态筛选");
+  const stateMatches=(job,value)=>value ? job.state===value : job.state!=="archived";
+  for (const [value,title] of [["","未归档任务"],["running","运行中"],["review","待结构审批"],["failed","执行失败"]]) {
+    const item=button("",()=>{state.value=value;filter();},"metric task-filter");
+    item.dataset.filter=value;
+    item.append(el("span",title),el("strong",String(rows.filter(j=>stateMatches(j,value)).length)));
+    metrics.append(item);
+  }
   const filter=() => {
     body.replaceChildren();
+    for (const item of metrics.children) item.setAttribute("aria-pressed",String(item.dataset.filter===state.value));
     const term=search.value.trim().toLowerCase();
-    const matches=rows.filter(j=>(state.value ? j.state===state.value : j.state!=="archived") && [j.name,j.schema,j.source,j.target,...j.tables].some(x=>x?.toLowerCase().includes(term)));
+    const matches=rows.filter(j=>stateMatches(j,state.value) && [j.name,j.schema,j.source,j.target,...(j.tables||[])].some(x=>x?.toLowerCase().includes(term)));
     for (const j of matches) {
-    const tr=body.insertRow();
-    cell(tr,button(j.name,()=>navigate("tasks",j.id),"name-button"),j.schema || j.tables.join("、"));
-    cell(tr,el("span",j.source+" → "+j.target,"mono"));
-    cell(tr,modes[j.mode]||j.mode);
-    cell(tr,badge(j.state));
-    cell(tr,phases[j.phase] || "增量复制");
-    if(user.operator){
-      const actions=el("div",undefined,"actions");
-      if(canDeleteJob(j))actions.append(button("删除",()=>deleteManagedJob(j)));
-      cell(tr,actions.children.length?actions:"—");
-    }
+      const tr=body.insertRow();
+      tr.setAttribute("role","row");
+      const stage=taskPhase(j);
+      cell(tr,button(j.name,()=>navigate("tasks",j.id),"name-button"),j.schema || (j.tables||[]).join("、")).dataset.field="name";
+      cell(tr,taskRoute(j.source,j.target,true)).dataset.field="route";
+      cell(tr,modes[j.mode]||j.mode).dataset.field="mode";
+      cell(tr,badge(j.state),stage===labels[j.state]?undefined:stage).dataset.field="status";
+      if(user.operator){
+        const actions=el("div",undefined,"actions");
+        if(canDeleteJob(j))actions.append(button("删除",()=>deleteManagedJob(j),"text-button danger"));
+        cell(tr,actions.children.length?actions:"—").dataset.field="actions";
+      }
+      for (const td of tr.cells) td.setAttribute("role","cell");
     }
     if (!matches.length) {
-    const td=body.insertRow().insertCell();
-    td.colSpan=user.operator?6:5;td.className="empty";td.textContent="没有匹配的任务";
+      const tr=body.insertRow();
+      tr.setAttribute("role","row");
+      const td=tr.insertCell();
+      td.setAttribute("role","cell");
+      td.colSpan=user.operator?5:4;td.className="empty";
+      td.textContent=rows.length?"没有匹配的任务":"暂无复制任务";
     }
   };
   search.addEventListener("input",filter);
   state.addEventListener("change",filter);
   tools.append(button("刷新",()=>navigate("tasks")));
-  panel.prepend(tools);area.append(panel);filter();
+  panel.prepend(tools);area.append(metrics,panel);filter();
 }
 function factGrid(data) {
   const list=el("dl",undefined,"facts");
@@ -169,30 +213,25 @@ function factGrid(data) {
   }
   return list;
 }
-async function renderDetail(id) {
+async function renderDetail(id,overviewOnly=false) {
   const fixed=legacy.find(j=>j.id===id) || (await api("/api/tasks")).find(j=>j.id===id);
   const j=fixed || await api(managed+"/jobs/"+id);
   const status=fixed ? await api("/api/tasks/"+id+"/status").catch(()=>({state:"offline"})) : j.worker;
-  if (detailID!==id || page!=="tasks") return;
-  const area=section(j.name,j.source+" → "+j.target,button("返回任务列表",()=>navigate("tasks")));
-  const panel=el("section",undefined,"panel");
+  if (detailID!==id || page!=="tasks" || (overviewOnly && detailView!=="overview")) return;
+  const canCompare=user.operator && !fixed && j.source_id && j.target_id && j.schema && j.tables?.length;
+  const area=section(j.name,"",button("返回任务列表",()=>navigate("tasks")));
+  const panel=el("section",undefined,"panel task-detail");
   const head=el("header",undefined,"panel-head");
-  head.append(badge(status?.state==="paused" ? "paused" : (j.state || status?.state)),el("span",phases[j.phase]||"增量复制","muted"));
-  panel.append(head);
-  const body=el("div",undefined,"panel-body");
-  const pos=status?.checkpoint||j.checkpoint;
-  body.append(factGrid([["类型",modes[j.mode]||"已有增量"],["数据库和表",(j.schema ? j.schema+" · " : "")+j.tables.join("、")],
-    ["持久位点",pos ? pos.binlog_file+":"+pos.binlog_pos : "—"],["待提交事务",status?.pending_txns ?? "—"],
-    ["全量读会话",fixed?"—":"1"],["全量读取限速",fixed?"—":j.read_mib ? j.read_mib+" MiB/s" : "不限速"],["全量导入限速",fixed?"—":j.write_mib?j.write_mib+" MiB/s":"不限速"],["增量目标写并发",j.active_write_concurrency&&j.active_write_concurrency!==j.write_concurrency ? j.active_write_concurrency+"（下次 "+j.write_concurrency+"）" : j.write_concurrency||"—"],
-    ["快照与实际吞吐",transfer(j)],["源端物理 I/O","未接入"],["调度",scheduleLabel(j.schedule)],["最近调度",formatTime(j.last_slot)]]));
-  if(user.operator && j.approvals?.length){
-    const history=el("details",undefined,"detail-block");
-    history.append(el("summary","结构变更记录"));
-    for(const a of j.approvals.slice().reverse())history.append(el("p",formatTime(a.at)+" · "+a.actor+" · "+({applied:"已执行",verified:"已复查",failed:"执行失败"}[a.result]||a.result)),el("pre",a.sql||"结构已确认"));
-    body.append(history);
-  }
-  if (user.operator && (j.error || status?.last_error)) body.append(el("pre",j.error||status.last_error));
-  const actions=el("div",undefined,"actions");
+  const current=el("div",undefined,"task-current");
+  const state=fixed ? status?.state : status?.state==="paused" ? "paused" : j.state;
+  const stage=fixed ? phases.incremental : taskPhase(j);
+  current.append(badge(state));
+  if(stage!==labels[state])current.append(el("span",stage,"muted"));
+  const refresh=button("刷新详情",()=>action(refresh,()=>renderDetail(id)));
+  head.append(current,refresh);
+  const route=el("div",undefined,"panel-body task-detail-route");
+  route.append(taskRoute(j.source,j.target));
+  const actions=el("div",undefined,"actions task-actions");
   const rpc=fixed ? "/api/tasks/" + id : managed+"/jobs/"+id;
   function operation(verb,title) {
     const btn=button(title,()=>action(btn,async()=>{
@@ -207,7 +246,6 @@ async function renderDetail(id) {
     if (status?.state==="paused") operation("resume","恢复增量");
     if (!fixed && j.state==="running" && j.phase==="incremental") operation("stop","停止增量");
     if (!fixed && j.state==="review") actions.append(button("查看结构差异",()=>review(j),"primary"));
-    if (!fixed) actions.append(button("执行日志",()=>logs(j)));
     if(!fixed&&j.state!=="archived")actions.append(button("编辑限速",()=>editLimits(j)));
     if (!fixed && !["running","starting","stopping","archived"].includes(j.state)) {
       actions.append(button("编辑调度",()=>editSchedule(j)));
@@ -219,9 +257,98 @@ async function renderDetail(id) {
       actions.append(archive);
     }
   }
-  actions.append(button("刷新详情",()=>renderDetail(id).catch(e=>feedback(e.message,true))));
-  if (!fixed && user.operator && canDeleteJob(j)) actions.append(button("删除任务",()=>deleteManagedJob(j)));
-  body.append(actions);panel.append(body);area.append(panel);
+  if (!fixed && user.operator && canDeleteJob(j)) actions.append(button("删除任务",()=>deleteManagedJob(j),"text-button danger"));
+  if(actions.children.length)route.append(actions);
+
+  const views=[
+    ["overview","运行总览",()=>renderTaskOverview(j,status,fixed)],
+    ["objects","同步对象",()=>renderTaskObjects(j,canCompare)]
+  ];
+  if(user.operator && !fixed)views.push(["logs","执行日志",()=>renderTaskLogs(j)]);
+  const nav=el("nav",undefined,"settings-tabs task-views");
+  nav.setAttribute("aria-label","任务详情");
+  const body=el("div",undefined,"panel-body task-view");
+  function showView(key) {
+    const view=views.find(([id])=>id===key)||views[0];
+    detailView=view[0];
+    const url=new URL(location.href);
+    if(detailView==="overview")url.searchParams.delete("view");
+    else url.searchParams.set("view",detailView);
+    window.history.replaceState(null,"",url);
+    for(const tab of nav.children)tab.setAttribute("aria-current",tab.dataset.view===detailView?"page":"false");
+    refresh.hidden=detailView==="logs";
+    body.replaceChildren(view[2]());
+  }
+  for(const [key,label] of views){
+    const tab=button(label,()=>{if(detailView!==key)showView(key);});
+    tab.dataset.view=key;
+    nav.append(tab);
+  }
+  panel.append(head,route,nav,body);
+  area.append(panel);
+  showView(detailView);
+}
+function renderTaskOverview(j,status,fixed) {
+  const body=document.createDocumentFragment();
+  if (user.operator && (j.error || status?.last_error)) {
+    const error=el("section",undefined,"task-error");
+    error.append(el("h2","最近报错"),el("pre",j.error||status.last_error));
+    body.append(error);
+  }
+  const progress=!fixed && taskTransfer(j);
+  if(progress)body.append(progress);
+  const pos=status?.checkpoint||j.checkpoint;
+  const runtime=[["类型",modes[j.mode]||"已有增量"],["持久位点",pos ? pos.binlog_file+":"+pos.binlog_pos : "—"],
+    ["待提交事务",status?.pending_txns ?? "—"],["目标已应用行数",status?.applied_rows],
+    ["源端采集批次",status?.batches]];
+  if(!fixed)runtime.push(["最近更新",formatTime(j.updated_at)]);
+  body.append(el("h2","运行信息","task-detail-title"),factGrid(runtime));
+  if(!fixed){
+    body.append(el("h2","任务配置","task-detail-title"),factGrid([
+      ["全量读取限速",j.read_mib ? j.read_mib+" MiB/s" : "不限速"],
+      ["全量导入限速",j.write_mib ? j.write_mib+" MiB/s" : "不限速"],
+      ["增量目标写并发",j.active_write_concurrency&&j.active_write_concurrency!==j.write_concurrency ?
+        j.active_write_concurrency+"（下次 "+j.write_concurrency+"）" : j.write_concurrency||"—"],
+      ["调度",scheduleLabel(j.schedule)],["最近调度",formatTime(j.last_slot)]]));
+  }
+  if(user.operator && j.approvals?.length){
+    const history=el("details",undefined,"detail-block");
+    history.append(el("summary","结构变更记录"));
+    for(const a of j.approvals.slice().reverse())history.append(el("p",formatTime(a.at)+" · "+a.actor+" · "+({applied:"已执行",verified:"已复查",failed:"执行失败"}[a.result]||a.result)),el("pre",a.sql||"结构已确认"));
+    body.append(history);
+  }
+  return body;
+}
+function renderTaskObjects(j,canCompare) {
+  const body=document.createDocumentFragment();
+  const tables=j.tables||[];
+  const controls=el("div",undefined,"task-view-tools");
+  const title=el("div");
+  title.append(el("h2","同步对象"),el("p",j.schema ? "数据库 "+j.schema : "任务登记的表","muted"));
+  controls.append(title);
+  if(canCompare){
+    const actions=el("div",undefined,"actions");
+    actions.append(button("发起结构对比",()=>wizard("schema",j)),button("发起数据对比",()=>wizard("data",j)));
+    controls.append(actions);
+  }
+  body.append(controls);
+  if(!tables.length){body.append(el("p","此任务未登记同步对象","empty"));return body;}
+  const search=el("input");search.type="search";search.placeholder="搜索表名";search.setAttribute("aria-label","搜索同步对象");
+  const count=el("p",undefined,"muted");count.setAttribute("role","status");
+  const list=el("ul",undefined,"task-objects");
+  const empty=el("p","没有匹配的表","empty");
+  function filter() {
+    const term=search.value.trim().toLowerCase();
+    const matches=tables.filter(name=>name.toLowerCase().includes(term));
+    list.replaceChildren();
+    for(const name of matches)list.append(el("li",name,"mono"));
+    empty.hidden=matches.length!==0;
+    count.textContent=`显示 ${matches.length} / ${tables.length} 张表`;
+  }
+  search.addEventListener("input",filter);
+  body.append(search,count,list,empty);
+  filter();
+  return body;
 }
 async function deleteManagedJob(job) {
   if(!confirm("删除后将移除任务记录、执行日志和临时快照，且不可恢复。继续删除吗？"))return;
@@ -229,13 +356,23 @@ async function deleteManagedJob(job) {
   navigate("tasks");
   feedback("任务已删除");
 }
-function transfer(j) {
-  if (j.phase!=="exporting" && j.phase!=="importing") return j.snapshot_bytes ? (j.snapshot_bytes/1048576).toFixed(2)+" MiB" : "—";
-  const read=j.transfer_bytes||0, total=j.transfer_total||0;
-  const elapsed=Math.max((Date.now()-Date.parse(j.updated_at))/1000,.1);
-  const values=[(read/1048576).toFixed(2)+" MiB",(read/1048576/elapsed).toFixed(2)+" MiB/s"];
-  if(total) values.push(Math.min(100,read/total*100).toFixed(0)+"%");
-  return values.join(" · ");
+function taskTransfer(j) {
+  const active=j.phase==="exporting"||j.phase==="importing";
+  if(!active && !j.snapshot_bytes)return null;
+  const box=el("section",undefined,"task-transfer");
+  const size=bytes=>(bytes/1048576).toFixed(2)+" MiB";
+  const bytes=j.transfer_bytes||0, total=j.transfer_total||0;
+  const heading=active?taskPhase(j):"全量快照";
+  box.append(el("h2",heading,"task-detail-title"));
+  if(active && total>0){
+    const bar=el("progress");
+    bar.max=total;bar.value=Math.min(bytes,total);
+    bar.setAttribute("aria-label",heading+"进度");
+    box.append(bar,el("p",`${size(bytes)} / ${size(total)}（${Math.floor(bar.value/total*100)}%）`,"muted"));
+  } else {
+    box.append(el("p",active?"已传输 "+size(bytes):size(j.snapshot_bytes),"muted"));
+  }
+  return box;
 }
 function editLimits(j){
   const area=openDialog("编辑任务限速",'<form class="form-grid"><label>全量读取 MiB/s<input name="read_mib" type="number" min="0" max="500" required></label><label>全量导入 MiB/s<input name="write_mib" type="number" min="0" max="500" required></label><label class="form-wide">增量目标写并发<input name="write_concurrency" type="number" min="1" max="16" required></label><p class="form-wide muted">0 表示不限速。全量读写速率保存后生效，增量写并发在下次启动时生效。</p><p class="form-wide" role="status"></p><button class="primary" type="submit">保存限速</button></form>');
@@ -291,23 +428,49 @@ function formatTime(iso) {
   if (!iso || iso.startsWith("0001")) return "—";
   return new Intl.DateTimeFormat("zh-CN",{dateStyle:"short",timeStyle:"short",timeZone:"Asia/Shanghai"}).format(new Date(iso));
 }
-async function logs(j) {
-  const area=openDialog("执行日志",'<p role="status">加载中…</p>');
-  try {const data=await api(managed+"/jobs/"+j.id+"/logs"); area.replaceChildren(el("pre",data.log || "暂无执行日志"));}
-  catch(e){dialogError(area,e);}
+function renderTaskLogs(j) {
+  const view=el("section");
+  const tools=el("div",undefined,"task-view-tools");
+  const search=el("input");search.type="search";search.placeholder="输入日志关键字";search.setAttribute("aria-label","搜索执行日志");
+  const status=el("p",undefined,"muted");status.setAttribute("role","status");
+  const output=el("pre");output.tabIndex=0;output.setAttribute("aria-label","执行日志内容");
+  let log="";
+  function filter() {
+    const term=search.value.trim().toLowerCase();
+    const lines=term?log.split("\n").filter(line=>line.toLowerCase().includes(term)):[];
+    output.textContent=term?lines.join("\n"):log;
+    output.hidden=!output.textContent;
+    status.textContent=!log?"暂无执行日志":term?`匹配 ${lines.length} 行`:"显示最近 32 KiB 日志";
+  }
+  const refresh=button("刷新日志",()=>load());
+  function load() {
+    return action(refresh,async()=>{
+      status.textContent="正在读取执行日志…";
+      const data=await api(managed+"/jobs/"+j.id+"/logs");
+      log=data.log||"";
+      filter();
+    },err=>{status.textContent=err.message;});
+  }
+  search.addEventListener("input",filter);
+  tools.append(search,refresh);
+  view.append(el("h2","执行日志"),tools,status,output);
+  output.hidden=true;
+  void load();
+  return view;
 }
 function addDiffs(target, rows) {
   for (const row of rows || []) {
     const box=el("article",undefined,"detail-block");
     const head=el("div",undefined,"panel-head diff-title");
-    head.append(el("h3",row.table),resultPill(row.equal?"一致":(row.error||!row.source||!row.target)?"核对失败":"有差异",row.equal?"good":(row.error||!row.source||!row.target)?"error":"warn"));
+    const failed=!row.target_missing&&(row.error||!row.source||!row.target);
+    head.append(el("h3",row.table),resultPill(row.equal?"一致":failed?"核对失败":"有差异",row.equal?"good":failed?"error":"warn"));
     box.append(head);
     if(row.reasons?.length){
       const list=el("ul",undefined,"issue-list");
       for(const reason of row.reasons)list.append(el("li",reason));
       box.append(list);
     }
-    if (row.note) box.append(el("p",row.note,"muted"));
+    if (row.note && !row.target_missing) box.append(el("p",row.note,"muted"));
     if(row.row_diffs?.length && !row.equal){
       const chips=el("div",undefined,"diff-chips");
       const diff=rowCountDiff(row);
@@ -323,6 +486,7 @@ function addDiffs(target, rows) {
       grid.append(part);
     }
     box.append(grid);
+    if(row.schema_change)box.append(schemaChangePanel(row.table,row.schema_change));
     for(const d of row.row_diffs || []){
       const entry=el("div",undefined,"diff-grid");
       for(const [name,values] of [["仅源端",d.only_src],["仅目标端",d.only_dst],["值不同",d.changed]]){
@@ -339,6 +503,46 @@ function addDiffs(target, rows) {
     }
     target.append(box);
   }
+}
+function schemaChangePanel(table, change) {
+  const panel=el("section",undefined,"schema-change");
+  const header=el("div",undefined,"panel-head diff-title");
+  header.append(el("h3","变更 SQL"));
+  panel.append(header);
+  if(change.sql?.length){
+    const sql=el("textarea",undefined,"schema-sql");
+    sql.value=change.sql.join("\n\n");
+    sql.readOnly=true;
+    sql.rows=Math.min(12,Math.max(3,sql.value.split("\n").length));
+    sql.spellcheck=false;
+    sql.setAttribute("aria-label",table+" 的目标端变更 SQL");
+    const status=el("p",undefined,"muted");
+    status.setAttribute("role","status");
+    const copy=button("复制 SQL",async()=>{
+      try{
+        await navigator.clipboard.writeText(sql.value);
+        status.textContent="已复制 SQL";
+      }catch{
+        sql.focus();
+        sql.select();
+        if(document.execCommand?.("copy")){
+          copy.focus();
+          status.textContent="已复制 SQL";
+        }else{
+          status.textContent="已选中 SQL，请手动复制";
+        }
+      }
+    });
+    copy.setAttribute("aria-label","复制 "+table+" 的变更 SQL");
+    header.append(copy);
+    panel.append(el("p","请审核后在目标库执行，再重新对比。","muted"),sql,status);
+  }
+  if(change.notes?.length){
+    const notes=el("ul",undefined,"issue-list");
+    for(const note of change.notes)notes.append(el("li",note));
+    panel.append(notes);
+  }
+  return panel;
 }
 async function review(j) {
   const area=openDialog("结构差异审批",'<p role="status">正在对比源端和目标端结构…</p><div id="diff-results"></div><div class="actions"></div>');
@@ -563,22 +767,25 @@ async function renderOIDC(view="users") {
   f.addEventListener("submit",e=>{e.preventDefault();apply("save",e.submitter);});
   area.append(panel);
 }
-async function wizard(kind) {
+async function wizard(kind,replication) {
   const comparing=Boolean(kind);
   const area=openDialog(comparing?(kind==="schema"?"新建结构对比":"新建数据对比"):"新建复制任务",'<p role="status">正在加载数据源…</p>');
-  try {sources=await api(managed+"/data-sources");}
-  catch(e){dialogError(area,e);return;}
-  if(sources.length<2){
+  const loading=q(area,"[role=status]");
+  let availableSources;
+  try {availableSources=await api(managed+"/data-sources");}
+  catch(e){if(loading.isConnected)dialogError(area,e);return;}
+  if(!loading.isConnected || !by("dialog").open)return;
+  if(availableSources.length<2){
     q(area,"[role=status]").textContent="请先登记两个不同的 MySQL 数据源。";
     area.append(button("前往数据源",()=>{by("dialog").close();navigate("sources");},"primary"));
     return;
   }
-  html(area,'<div class="steps"><span>数据源与库表</span><span>执行配置</span><span>检查并提交</span></div><form><div class="step form-grid"><label class="form-wide">名称<input name="name" maxlength="60" required></label><label>源数据源<select name="source_id" required></select></label><label>目标数据源<select name="target_id" required></select></label><label class="form-wide">数据库<select name="schema" required></select></label><label class="form-wide">搜索表<input name="search" type="search" placeholder="输入表名筛选"></label><div class="form-wide options" aria-label="选择要同步的表"></div></div><div class="step form-grid" hidden><label class="form-wide">复制类型<select name="mode"><option value="full-incremental">全量 + 增量</option><option value="full">仅全量</option><option value="incremental">仅增量</option></select></label><label class="position">Binlog 文件<input name="file" placeholder="mysql-bin.000001"></label><label class="position">Binlog 位置<input name="position" type="number" min="4" placeholder="4"></label><label>全量读取限速 MiB/s<input name="read_mib" type="number" min="0" max="500" value="10"></label><label>全量导入限速 MiB/s<input name="write_mib" type="number" min="0" max="500" value="10"></label><label>增量目标写并发<input name="write_concurrency" type="number" min="1" max="16" value="1"></label><label>执行计划<select name="schedule"><option value="manual">手动启动</option><option value="once">指定时间</option><option value="daily">每天</option><option value="weekly">按星期</option><option value="interval">固定间隔</option></select></label><label class="at">启动时间（北京时间）<input name="at" type="datetime-local"></label><label class="clock">每天开始时间（北京时间）<input name="clock" type="time" value="02:00"></label><label class="interval">间隔（分钟）<input name="interval" type="number" min="5" max="10080" value="60"></label><label class="duration">运行窗口（分钟）<input name="duration" type="number" min="0" max="1440" value="30"></label><div class="week form-wide actions" aria-label="选择执行星期"></div><label class="check form-wide replace"><input type="checkbox" name="replace_full">覆盖目标同名表（全量导入后原子换表）</label><label class="check form-wide"><input type="checkbox" name="ddl_review" checked>源库表结构变化时等待审批（关闭后跳过源端 DDL）</label><p class="form-wide muted">全量使用单个一致性快照读取会话。吞吐限制按任务逻辑流量计算。0 表示不限速。</p></div><div class="step" hidden><div id="confirmation"></div><div class="form-grid" id="compare-config" hidden><label>主键分桶宽度<input name="compare_chunk" type="number" min="1" max="100000" value="5000"></label><label>分桶读间隔（毫秒）<input name="compare_delay_ms" type="number" min="0" max="1000" value="25"></label></div></div><p role="status" class="form-wide"></p><footer class="actions"><button id="back-step" type="button">返回</button><button id="advance" type="submit" class="primary">下一步</button></footer></form>');
+  html(area,'<div class="steps"><span>数据源与库表</span><span>执行配置</span><span>检查并提交</span></div><form><div class="step form-grid"><label class="form-wide">名称<input name="name" maxlength="60" required></label><label>源数据源<select name="source_id" required></select></label><label>目标数据源<select name="target_id" required></select></label><label class="form-wide">数据库<select name="schema" required></select></label><div class="form-wide scope-picker"><label>搜索表<input name="search" type="search" placeholder="输入表名筛选"></label><p id="selection-count" class="selection-count" aria-live="polite">已选 0 张表</p></div><div class="form-wide options" aria-label="选择要同步的表"></div></div><div class="step form-grid" hidden><label class="form-wide">复制类型<select name="mode"><option value="full-incremental">全量 + 增量</option><option value="full">仅全量</option><option value="incremental">仅增量</option></select></label><label class="position">Binlog 文件<input name="file" placeholder="mysql-bin.000001"></label><label class="position">Binlog 位置<input name="position" type="number" min="4" placeholder="4"></label><label>全量读取限速 MiB/s<input name="read_mib" type="number" min="0" max="500" value="10"></label><label>全量导入限速 MiB/s<input name="write_mib" type="number" min="0" max="500" value="10"></label><label>增量目标写并发<input name="write_concurrency" type="number" min="1" max="16" value="1"></label><label>执行计划<select name="schedule"><option value="manual">手动启动</option><option value="once">指定时间</option><option value="daily">每天</option><option value="weekly">按星期</option><option value="interval">固定间隔</option></select></label><label class="at">启动时间（北京时间）<input name="at" type="datetime-local"></label><label class="clock">每天开始时间（北京时间）<input name="clock" type="time" value="02:00"></label><label class="interval">间隔（分钟）<input name="interval" type="number" min="5" max="10080" value="60"></label><label class="duration">运行窗口（分钟）<input name="duration" type="number" min="0" max="1440" value="30"></label><div class="week form-wide actions" aria-label="选择执行星期"></div><label class="check form-wide replace"><input type="checkbox" name="replace_full">覆盖目标同名表（全量导入后原子换表）</label><label class="check form-wide"><input type="checkbox" name="ddl_review" checked>源库表结构变化时等待审批（关闭后跳过源端 DDL）</label><p class="form-wide muted">全量使用单个一致性快照读取会话。吞吐限制按任务逻辑流量计算。0 表示不限速。</p></div><div class="step" hidden><div id="confirmation"></div><div class="form-grid" id="compare-config" hidden><label>主键分桶宽度<input name="compare_chunk" type="number" min="1" max="100000" value="5000"></label><label>分桶读间隔（毫秒）<input name="compare_delay_ms" type="number" min="0" max="1000" value="25"></label></div></div><p role="status" class="form-wide"></p><footer class="actions"><button id="back-step" type="button">返回</button><button id="advance" type="submit" class="primary">下一步</button></footer></form>');
   const form=q(area,"form"), f=form.elements, steps=all(area,".step"), markers=all(area,".steps span");
   let step=0, data, selected=new Set(), catalogVersion=0;
   for(const select of [f.source_id,f.target_id]){
     select.append(new Option("请选择",""));
-    for(const s of sources)select.append(new Option(s.name+" · "+s.address,s.id));
+    for(const s of availableSources)select.append(new Option(s.name+" · "+s.address,s.id));
   }
   for(let day=1;day<=7;day++){
     const label=el("label",undefined,"check");
@@ -598,7 +805,12 @@ async function wizard(kind) {
   };
   const setStep=n=>{
     step=n;steps.forEach((node,i)=>node.hidden=i!==step);
-    markers.forEach((node,i)=>node.classList.toggle("current",i===step));
+    markers.forEach((node,i)=>{
+      const current=i===step;
+      node.classList.toggle("current",current);
+      if(current)node.setAttribute("aria-current","step");
+      else node.removeAttribute("aria-current");
+    });
     q(area,"#back-step").hidden=step===0;
     q(area,"#compare-config").hidden=step!==2||kind!=="data";
     q(area,"#advance").textContent=step===2?(comparing?"开始对比":"创建任务"):"下一步";
@@ -606,30 +818,52 @@ async function wizard(kind) {
     q(area,"[role=status]").className="form-wide";
   };
   const optionBox=q(form,".options");
+  const visibleTables=()=>all(optionBox,"label[data-table] input").filter(input=>!input.parentElement.hidden);
+  const updateSelection=()=>{
+    q(area,"#selection-count").textContent=`已选 ${selected.size} 张表`;
+    const selectAll=q(optionBox,".select-visible");
+    if(!selectAll)return;
+    const visible=visibleTables();
+    const checked=visible.filter(input=>input.checked).length;
+    selectAll.disabled=visible.length===0;
+    selectAll.checked=visible.length>0&&checked===visible.length;
+    selectAll.indeterminate=checked>0&&checked<visible.length;
+  };
+  const filterTables=()=>{
+    const term=f.search.value.trim().toLowerCase();
+    all(optionBox,"label[data-table]").forEach(node=>node.hidden=!node.dataset.table.toLowerCase().includes(term));
+    updateSelection();
+  };
   const loadCatalog=async()=>{
     const version=++catalogVersion;
-    f.schema.replaceChildren(new Option("请选择","")); optionBox.replaceChildren();selected=new Set();
+    q(form,"[role=status]").textContent="";
+    q(form,"[role=status]").className="form-wide";
+    f.schema.replaceChildren(new Option("请选择","")); optionBox.replaceChildren();selected=new Set();updateSelection();
     if(!f.source_id.value||!f.target_id.value||f.source_id.value===f.target_id.value)return;
     const [a,b]=await Promise.all([f.source_id.value,f.target_id.value].map(id=>api(managed+"/data-sources/"+id+"/catalog")));
-    if(version!==catalogVersion)return;
+    if(version!==catalogVersion || !form.isConnected)return;
     for(const db of a.filter(x=>b.includes(x)))f.schema.append(new Option(db,db));
     if(f.schema.options.length===1)q(area,"[role=status]").textContent="两端暂无同名且可见的许可数据库。";
   };
-  for(const node of [f.source_id,f.target_id])node.addEventListener("change",()=>loadCatalog().catch(e=>dialogError(area,e)));
-  f.schema.addEventListener("change",async()=>{
+  const showCatalogError=err=>{if(form.isConnected && by("dialog").open)dialogError(area,err);};
+  for(const node of [f.source_id,f.target_id])node.addEventListener("change",()=>loadCatalog().catch(showCatalogError));
+  async function loadTables(checkedTables=[]) {
     const version=++catalogVersion;
-    selected=new Set();optionBox.replaceChildren();
+    q(form,"[role=status]").textContent="";
+    q(form,"[role=status]").className="form-wide";
+    selected=new Set();optionBox.replaceChildren();updateSelection();
     if(!f.schema.value)return;
     try {
       const list=await api(managed+"/data-sources/"+f.source_id.value+"/catalog?schema="+encodeURIComponent(f.schema.value));
-      if(version!==catalogVersion)return;
-      const head=el("label");const selectAll=el("input");selectAll.type="checkbox";
+      if(version!==catalogVersion || !form.isConnected)return;
+      const checked=new Set(checkedTables);
+      const head=el("label");const selectAll=el("input",undefined,"select-visible");selectAll.type="checkbox";
       selectAll.addEventListener("change",()=>{
-        for(const input of all(optionBox,"label[data-table] input")){
-          if(input.parentElement.hidden)continue;
+        for(const input of visibleTables()){
           input.checked=selectAll.checked;
           if(input.checked)selected.add(input.value);else selected.delete(input.value);
         }
+        updateSelection();
       });
       head.append(selectAll,document.createTextNode("选择当前筛选结果"));
       optionBox.append(head);
@@ -637,14 +871,22 @@ async function wizard(kind) {
         const label=el("label");
         label.dataset.table=t.name;
         const input=el("input");input.type="checkbox";input.value=t.name;
-        input.addEventListener("change",()=>{if(input.checked)selected.add(t.name);else selected.delete(t.name);});
+        input.checked=checked.has(t.name);
+        if(input.checked)selected.add(t.name);
+        input.addEventListener("change",()=>{
+          if(input.checked)selected.add(t.name);else selected.delete(t.name);
+          updateSelection();
+        });
         label.append(input,el("span",t.name),el("small",t.primary_key?("主键 "+t.primary_key):"无主键"));
         optionBox.append(label);
       }
       if(!list.length)optionBox.append(el("p","没有可选择的表","empty"));
-    } catch(e){dialogError(area,e);}
-  });
-  f.search.addEventListener("input",()=>all(optionBox,"label[data-table]").forEach(node=>node.hidden=!node.dataset.table.toLowerCase().includes(f.search.value.toLowerCase())));
+      if(checked.size>selected.size)q(form,"[role=status]").textContent=`有 ${checked.size-selected.size} 张任务表在源端不可选，请核对本次对比范围。`;
+      filterTables();
+    } catch(e){if(version===catalogVersion)showCatalogError(e);}
+  }
+  f.schema.addEventListener("change",()=>loadTables());
+  f.search.addEventListener("input",filterTables);
   for(const input of [f.mode,f.schedule])input.addEventListener("change",updateFields);
   q(area,"#back-step").addEventListener("click",()=>setStep(comparing?0:step-1));
   const reviewRequest=()=>{
@@ -669,12 +911,23 @@ async function wizard(kind) {
         if(!comparing){setStep(1);return;}
       }
       if(step!==2){
-        data=reviewRequest();
+        const reviewingStep=step;
+        const request=reviewRequest();
+        const source=f.source_id.selectedOptions[0].textContent;
+        const destination=f.target_id.selectedOptions[0].textContent;
         let checks=[];
-        if(!comparing)checks=await api(managed+"/preflight","POST",data);
+        if(!comparing)checks=await api(managed+"/preflight","POST",request);
+        if(!form.isConnected || !by("dialog").open || step!==reviewingStep)return;
+        data=request;
         const out=q(area,"#confirmation");
-        out.replaceChildren(factGrid([["名称",data.name],["类型",comparing?(kind==="schema"?"结构对比":"数据对比"):modes[data.mode]],
-          ["数据库",data.schema],["表",data.tables.join("、")],["调度",scheduleLabel(data.schedule)],["目标同名表",data.replace_full?"原子覆盖":"存在时停止"]]));
+        const fields=[["名称",data.name],["类型",comparing?(kind==="schema"?"结构对比":"数据对比"):modes[data.mode]],
+          ["数据库",data.schema],[`已选 ${data.tables.length} 张表`,data.tables.join("、")]];
+        if(!comparing){
+          fields.push(["调度",scheduleLabel(data.schedule)]);
+          if(data.mode!=="incremental")fields.push(["目标同名表",data.replace_full?"原子覆盖":"存在时停止"]);
+        }
+        out.replaceChildren(taskRoute(source,destination),factGrid(fields));
+        if(data.replace_full)out.append(el("p","任务运行后会替换目标端同名表及其数据。","replace-notice"));
         for(const check of checks)out.append(el("p",check,"subtext"));
         setStep(2);return;
       }
@@ -691,6 +944,31 @@ async function wizard(kind) {
   });
   if(comparing)markers[1].hidden=true;
   updateFields();setStep(0);
+  if(replication){
+    const suffix=kind==="schema"?" · 结构对比":" · 数据对比";
+    let name="";
+    for(const character of replication.name){
+      if(name.length+character.length+suffix.length>f.name.maxLength)break;
+      name+=character;
+    }
+    f.name.value=name+suffix;
+    f.source_id.value=replication.source_id;
+    f.target_id.value=replication.target_id;
+    const fields=[f.source_id,f.target_id,f.schema];
+    for(const field of fields)field.disabled=true;
+    await action(q(form,"#advance"),async()=>{
+      await loadCatalog();
+      if(!form.isConnected || !by("dialog").open)return;
+      if(f.source_id.value!==replication.source_id || f.target_id.value!==replication.target_id){
+        q(form,"[role=status]").textContent="任务的原数据源不可用或已更改，请核对后选择。";
+        return;
+      }
+      f.schema.value=replication.schema;
+      if(f.schema.value)await loadTables(replication.tables);
+      else q(form,"[role=status]").textContent="两端当前看不到任务的数据库，请核对后选择。";
+    },showCatalogError);
+    for(const field of fields)field.disabled=false;
+  }
 }
 function resultPill(text,tone){
   const node=el("span",text,"result-pill");
@@ -817,7 +1095,10 @@ async function renderCompare() {
       if(rest>0)problems.append(el("small","另有 "+rest+" 张表","muted"));
       if(!problems.children.length)problems.append(el("span",r.error||"—","muted"));
       const compareActions=el("div",undefined,"table-actions");
-      compareActions.append(button("删除",()=>deleteComparison(r),"text-button danger"));
+      if(user.operator && r.state!=="running"){
+        const remove=button("删除",()=>action(remove,()=>deleteComparison(r)),"text-button danger");
+        compareActions.append(remove);
+      }
       cell(tr,problems);cell(tr,formatTime(r.created_at));cell(tr,compareActions);
     }
     if(!body.rows.length){const td=body.insertRow().insertCell();td.colSpan=6;td.className="empty";td.textContent="没有匹配的对比记录";}
@@ -835,18 +1116,22 @@ async function renderComparisonDetail(id) {
   p.append(factGrid([["数据库",run.schema],["对比结论",label],["源端",run.source],["目标端",run.target],["开始",formatTime(run.created_at)],["结束",formatTime(run.finished_at)]]));
   if(run.state==="completed"){
     const control=el("div",undefined,"actions results-actions");
+    const search=el("input");search.type="search";search.placeholder="搜索表名";search.setAttribute("aria-label","搜索对比对象");
     const filter=el("select");filter.setAttribute("aria-label","筛选表结果");
     filter.append(new Option("仅看问题","issues"),new Option("全部表","all"),new Option("仅一致","equal"));
     filter.value=rows.some(row=>!row.equal)?"issues":"all";
     const report=el("div");
     const show=()=>{
       report.replaceChildren();
-      const visible=rows.filter(row=>filter.value==="all"||(filter.value==="issues"?!row.equal:row.equal));
+      const term=search.value.trim().toLowerCase();
+      const visible=rows.filter(row=>row.table.toLowerCase().includes(term) &&
+        (filter.value==="all"||(filter.value==="issues"?!row.equal:row.equal)));
       if(visible.length)addDiffs(report,visible);
       else report.append(el("p","没有符合条件的表","empty"));
     };
+    search.addEventListener("input",show);
     filter.addEventListener("change",show);
-    control.append(filter,button("导出 JSON",()=>{
+    control.append(search,filter,button("导出 JSON",()=>{
       const url=URL.createObjectURL(new Blob([JSON.stringify(run,null,2)],{type:"application/json"}));
       const a=el("a");a.href=url;a.download="comparison-"+id+".json";a.click();
       setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -855,10 +1140,13 @@ async function renderComparisonDetail(id) {
   }
   area.append(p);
 }
-async function navigate(next,id=""){
-  page=next;detailID=next==="tasks"?id:"";comparisonID=next==="compare"?id:"";feedback("");
-  history.replaceState(null,"",id?"/?"+(next==="compare"?"comparison":"task")+"="+encodeURIComponent(id):"/");
-  by("breadcrumb").textContent="同步管理 / "+pages[next]+(id?" / 任务详情":"");
+async function navigate(next,id="",view="overview"){
+  page=next;detailID=next==="tasks"?id:"";comparisonID=next==="compare"?id:"";detailView=view;feedback("");
+  const query=new URLSearchParams();
+  if(id)query.set(next==="compare"?"comparison":"task",id);
+  if(detailID && detailView!=="overview")query.set("view",detailView);
+  history.replaceState(null,"",query.size?"/?"+query:"/");
+  by("breadcrumb").textContent=pages[next]+(id?" / 任务详情":"");
   for(const n of all(by("navigation"),"button"))n.setAttribute("aria-current",n.dataset.page===next?"page":"false");
   try{
     if(next==="tasks")await(id?renderDetail(id):renderTasks());
@@ -877,7 +1165,7 @@ async function start(){
     const query=new URLSearchParams(location.search);
     const report=query.get("comparison"), task=query.get("task");
     if(/^job-[a-f0-9]{20}$/.test(report||""))await navigate("compare",report);
-    else if(/^job-[a-f0-9]{20}$/.test(task||""))await navigate("tasks",task);
+    else if(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(task||""))await navigate("tasks",task,query.get("view")||"overview");
     else await navigate("tasks");
   } catch(e){
     by("local").hidden=e.login!=="local";
@@ -897,7 +1185,7 @@ by("close-dialog").addEventListener("click",()=>by("dialog").close());
 by("navigation").addEventListener("click",e=>{const target=e.target.closest("button[data-page]");if(target)navigate(target.dataset.page);});
 setInterval(()=>{
   if(document.hidden||by("dialog").open)return;
-  if(detailID&&page==="tasks")renderDetail(detailID).catch(()=>{});
+  if(detailID&&page==="tasks"&&detailView==="overview"&&!by("content").contains(document.activeElement))renderDetail(detailID,true).catch(()=>{});
   if(comparisonID&&page==="compare"&&q(by("content"),"[data-run-state=running]"))renderComparisonDetail(comparisonID).catch(()=>{});
 },5000);
 void start();

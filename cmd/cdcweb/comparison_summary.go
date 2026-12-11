@@ -26,7 +26,7 @@ func summarizeComparison(kind string, rows []comparisonRow) *comparisonSummary {
 			s.Equal++
 			continue
 		}
-		errorFound := row.Error || row.Source == "" || row.Target == ""
+		errorFound := !row.TargetMissing && (row.Error || row.Source == "" || row.Target == "")
 		issue := comparisonIssue{Table: row.Table, Error: errorFound}
 		if errorFound {
 			s.Errors++
@@ -47,6 +47,9 @@ func summarizeComparison(kind string, rows []comparisonRow) *comparisonSummary {
 
 func comparisonReasons(kind string, row comparisonRow, limit int) []string {
 	if kind == "schema" {
+		if row.TargetMissing {
+			return []string{"目标端缺表"}
+		}
 		var reasons []string
 		left, labels, leftOrder := schemaObjects(row.Source)
 		right, targetLabels, rightOrder := schemaObjects(row.Target)
@@ -123,7 +126,7 @@ func comparisonReasons(kind string, row comparisonRow, limit int) []string {
 func schemaObjects(ddl string) (map[string]string, map[string]string, []string) {
 	objects, labels := map[string]string{}, map[string]string{}
 	var order []string
-	for _, raw := range strings.Split(compareDDL(ddl), "\n") {
+	for _, raw := range strings.Split(schemaComparisonDDL(ddl), "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(raw), ","))
 		if strings.HasPrefix(line, "CREATE TABLE") || line == "" {
 			continue

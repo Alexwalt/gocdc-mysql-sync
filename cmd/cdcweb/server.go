@@ -120,14 +120,14 @@ func newServer(auth *authService, tasks map[string]task, platforms ...*platform)
 	mux.HandleFunc("POST /api/tasks/{id}/{action}", s.protected(s.action))
 	ui, _ := fs.Sub(assets, "ui")
 	files := http.FileServerFS(ui)
-	for _, path := range []string{"/{$}", "/app.js", "/style.css"} {
+	for _, path := range []string{"/{$}", "/app.js", "/style.css", "/gocdc-icon.png"} {
 		mux.Handle("GET "+path, files)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		mux.ServeHTTP(w, r)
 	})
 }

@@ -304,20 +304,32 @@ func frontend() error {
 	if public == "" || local == "" {
 		return errors.New("frontend requires public and local listeners")
 	}
+	direct, err := newDirectAdminAccess(local, os.Getenv("CDC_FRONTEND_ADMIN_DIRECT_HOST"), os.Getenv("CDC_FRONTEND_ADMIN_DIRECT_CLIENT"))
+	if err != nil {
+		return err
+	}
 	servers := []*http.Server{}
 	listeners := []net.Listener{}
-	for _, cfg := range []struct{ listen, backend string }{{public, "127.0.0.1:19184"}, {local, "127.0.0.1:19185"}} {
+	for _, cfg := range []struct {
+		listen, backend string
+		admin           bool
+	}{{public, "127.0.0.1:19184", false}, {local, "127.0.0.1:19185", true}} {
 		target := &url.URL{Scheme: "http", Host: cfg.backend}
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.Transport = &http.Transport{DisableCompression: true}
 		assets := newServer(nil, nil)
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/" || r.URL.Path == "/app.js" || r.URL.Path == "/style.css" {
+			switch r.URL.Path {
+			case "/", "/app.js", "/style.css", "/gocdc-icon.png":
 				assets.ServeHTTP(w, r)
-				return
+			default:
+				proxy.ServeHTTP(w, r)
 			}
-			proxy.ServeHTTP(w, r)
 		})
+		if cfg.admin && direct != nil {
+			cfg.listen = direct.listen
+			handler = direct.guard(handler)
+		}
 		ln, err := net.Listen("tcp", cfg.listen)
 		if err != nil {
 			return fmt.Errorf("frontend %s: %w", cfg.listen, err)

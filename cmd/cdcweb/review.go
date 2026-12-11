@@ -17,6 +17,7 @@ import (
 
 	"github.com/alexwalt/gocdc-mysql-sync/recon"
 	"github.com/alexwalt/gocdc-mysql-sync/source"
+	"github.com/go-sql-driver/mysql"
 )
 
 var (
@@ -109,6 +110,8 @@ HAVING COUNT(*)=1 AND MAX(x.DATA_TYPE) IN ('tinyint','smallint','mediumint','int
 			row.Source, err = schemaText(ctx, src, j.Schema, t)
 			if err == nil {
 				row.Target, err = schemaText(ctx, dst, j.Schema, t)
+				var mysqlErr *mysql.MySQLError
+				row.TargetMissing = errors.As(err, &mysqlErr) && mysqlErr.Number == 1146
 			}
 			row.Equal = err == nil && compareDDL(row.Source) == compareDDL(row.Target)
 		case "data":

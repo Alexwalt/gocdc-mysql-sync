@@ -65,13 +65,15 @@ func TestManagedPermissionsEnforced(t *testing.T) {
 		"operator": {Operator: true, expires: time.Now().Add(time.Minute)},
 	}}
 	handler := newServer(a, nil, &platform{})
-	for _, tt := range []struct{ path, cookie string }{
-		{"/api/managed/jobs", "readonly"},
-		{"/api/managed/data-sources", "operator"},
-		{"/api/managed/jobs/job-x/approve", "operator"},
-		{"/api/settings/oidc/save", "operator"},
+	for _, tt := range []struct{ method, path, cookie string }{
+		{"POST", "/api/managed/jobs", "readonly"},
+		{"GET", "/api/managed/jobs/job-x/logs", "readonly"},
+		{"POST", "/api/managed/comparisons", "readonly"},
+		{"POST", "/api/managed/data-sources", "operator"},
+		{"POST", "/api/managed/jobs/job-x/approve", "operator"},
+		{"POST", "/api/settings/oidc/save", "operator"},
 	} {
-		req := httptest.NewRequest("POST", tt.path, nil)
+		req := httptest.NewRequest(tt.method, tt.path, nil)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Cookie", sessionCookie+"="+tt.cookie)
 		w := httptest.NewRecorder()

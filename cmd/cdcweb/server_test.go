@@ -29,7 +29,7 @@ func TestPassportLogin(t *testing.T) {
 		name string
 		code int
 	}{
-		{"success", 303}, {"viewer", 303}, {"bad state", 400}, {"missing cookie", 400},
+		{"success", 303}, {"long-lived token", 303}, {"viewer", 303}, {"bad state", 400}, {"missing cookie", 400},
 		{"denied", 401}, {"bad nonce", 401}, {"bad audience", 401}, {"bad issuer", 401},
 		{"bad authorized party", 401}, {"expired token", 401}, {"bad signature", 401},
 	}
@@ -66,6 +66,8 @@ func TestPassportLogin(t *testing.T) {
 					"nonce": nonce, "name": "运维同事",
 				}
 				switch tc.name {
+				case "long-lived token":
+					claims["exp"] = now.Add(12 * time.Hour).Unix()
 				case "viewer":
 					claims["sub"] = "viewer"
 				case "bad nonce":
@@ -148,9 +150,16 @@ func TestPassportLogin(t *testing.T) {
 			if authenticated == nil || !authenticated.HttpOnly || finish.Header().Get("Location") != "/" {
 				t.Fatal("missing session or clean redirect")
 			}
+			if tc.name == "long-lived token" {
+				if authenticated.MaxAge != 8*60*60 {
+					t.Fatalf("session must be capped at eight hours, got %d seconds", authenticated.MaxAge)
+				}
+			} else if authenticated.MaxAge <= 0 || authenticated.MaxAge > 5*60 {
+				t.Fatalf("session must expire before its ID Token, got %d seconds", authenticated.MaxAge)
+			}
 			sessionRes := serve(handler, "GET", "/api/session", "", authenticated)
 			var user session
-			if json.Unmarshal(sessionRes.Body.Bytes(), &user) != nil || sessionRes.Code != 200 || user.Operator != (tc.name == "success") {
+			if json.Unmarshal(sessionRes.Body.Bytes(), &user) != nil || sessionRes.Code != 200 || user.Operator != (tc.name != "viewer") {
 				t.Fatalf("incorrect role: %d %s", sessionRes.Code, sessionRes.Body.String())
 			}
 			if tc.name == "viewer" {
